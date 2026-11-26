@@ -1,0 +1,42 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+
+# Test & Playwright artifacts
+test-results/
+playwright-report/
+blob-report/
+
+# Formal model checker states
+model/states/
+
+# Local Scope state, releases, and exported screenshots/feedback
+.scope-local/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets, environment files, and local agent/cloud directories
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.agents/
+.codex/
+.claude/
+.gemini/
+
+# Logs and OS/editor files
+*.log
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Transparent PTY wrapper that connects any interactive agent TUI (codex, claude, agy, ...)
+to a local Scope server and injects one-line MCP review prompts on demand.
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import http.client
+import json
+import os
+import pty
+import select
+import signal
+import struct
+import sys
+import termios
+import threading
+import time
+import tty
+import urllib.parse
+
+
+USAGE = """Usage: scope-tui [options] [--] <command> [args...]
+
+Examples:
+  scope-tui codex
+  scope-tui claude
+  scope-tui agy
+  scope-tui --port 5174 codex
+
+Options:
+  --port <port>           Local Scope port (default: $SCOPE_PORT or 5173)
+  --url <url>             Local Scope base URL (overrides --port)
+  --label <name>          Optional label shown in Scope's Agent picker
+  --submit-delay <sec>    Delay between paste and Enter (default: 0.08)
+  --plain                 Send raw text instead of bracketed paste
+  -h, --help              Show this help
+"""
+
+
+def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
+    opts = {
+        "port": int(os.environ.get("SCOPE_PORT", "5173")),
+        "url": os.environ.get("SCOPE_URL", ""),
+        "label": "",
+        "submit_delay": 0.08,
+        "bracketed_paste": True,
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            return opts, argv[i + 1 :]
+        if arg in ("-h", "--help"):
+            print(USAGE.strip())
+            sys.exit(0)
+        if arg == "--port" and i + 1 < len(argv):
+            opts["port"] = int(argv[i + 1])
+            i += 2
+            continue
+        if arg == "--url" and i + 1 < len(argv):
+            opts["url"] = argv[i + 1]
+            i += 2
+            continue
+        if arg == "--label" and i + 1 < len(argv):
+            opts["label"] = argv[i + 1]
+            i += 2
+            continue
+        if arg == "--submit-delay" and i + 1 < len(argv):
+            opts["submit_delay"] = max(0.0, float(argv[i + 1]))
+            i += 2
+            continue
+        if arg == "--plain":
+            opts["bracketed_paste"] = False
+            i += 1
+            continue
+        if arg.startswith("-"):
+            print(f"Unknown option: {arg}\n\n{USAGE.strip()}", file=sys.stderr)
+            sys.exit(2)
+        return opts, argv[i:]
+    return opts, []
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        try:
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                break
+            written += n
+        except InterruptedError:
+            continue
+
+
+def get_winsize(fd: int) -> bytes | None:
+    try:
+        return fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\x00" * 8)
+    except OSError:
+        return None
+
+
+def set_winsize(fd: int, winsize: bytes | None) -> None:
+    if not winsize:
+        return
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        pass
+
+
+def sse_worker(
+    base_url: str,
+    query: dict[str, str],
+    inject_w: int,
+    stop_event: threading.Event,
+    bracketed_paste: bool,
+    submit_delay: float,
+) -> None:
+    parsed = urllib.parse.urlparse(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    prefix = parsed.path.rstrip("/")
+    path = f"{prefix}/api/agent/tui/stream?{urllib.parse.urlencode(query)}"
+
+    def send_instruction(text: str) -> None:
+        cleaned = " ".join(text.splitlines()).strip()
+        if not cleaned:
+            return
+        payload = cleaned.encode("utf-8")
+        if bracketed_paste:
+            payload = b"\x1b[200~" + payload + b"\x1b[201~"
+        try:
+            write_all(inject_w, payload)
+            if submit_delay > 0:
+                time.sleep(submit_delay)
+            write_all(inject_w, b"\r")
+        except OSError:
+            pass
+
+    while not stop_event.is_set():
+        conn = None
+        try:
+            cls = (
+                http.client.HTTPSConnection
+                if parsed.scheme == "https"
+                else http.client.HTTPConnection
+            )
+            conn = cls(host, port, timeout=35)
+            conn.request("GET", path, headers={"Accept": "text/event-stream"})
+            resp = conn.getresponse()
+            if resp.status != 200:
+                resp.read()
+                conn.close()
+                stop_event.wait(2.0)
+                continue
+
+            event_name = ""
+            data_lines: list[str] = []
+            while not stop_event.is_set():
+                raw = resp.fp.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line == "":
+                    if event_name == "dispatch" and data_lines:
+                        try:
+                            payload = json.loads("\n".join(data_lines))
+                            instruction = payload.get("instruction")
+                            if isinstance(instruction, str):
+                                send_instruction(instruction)
+                        except json.JSONDecodeError:
+                            pass
+                    event_name = ""
+                    data_lines = []
+                elif line.startswith(":"):
+                    continue
+                elif line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip(" "))
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if not stop_event.is_set():
+            stop_event.wait(2.0)
+
+
+def main() -> int:
+    opts, cmd = parse_args(sys.argv[1:])
+    if not cmd:
+        print(USAGE.strip(), file=sys.stderr)
+        return 2
+
+    base_url = opts["url"] or f"http://127.0.0.1:{opts['port']}"
+    stdin_fd = sys.stdin.fileno()
+    stdout_fd = sys.stdout.fileno()
+    is_tty = os.isatty(stdin_fd)
+    initial_size = get_winsize(stdin_fd) if is_tty else struct.pack("HHHH", 40, 120, 0, 0)
+
+    pid, master_fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execvp(cmd[0], cmd)
+        except FileNotFoundError:
+            sys.stderr.write(f"scope-tui: command not found: {cmd[0]}\n")
+            os._exit(127)
+        except Exception as exc:
+            sys.stderr.write(f"scope-tui: failed to start {cmd[0]}: {exc}\n")
+            os._exit(126)
+
+    set_winsize(master_fd, initial_size)
+
+    def handle_winch(_signum: int, _frame: object) -> None:
+        if is_tty:
+            set_winsize(master_fd, get_winsize(stdin_fd))
+        try:
+            os.kill(pid, signal.SIGWINCH)
+        except OSError:
+            pass
+
+    prev_winch = signal.signal(signal.SIGWINCH, handle_winch)
+    orig_tty = termios.tcgetattr(stdin_fd) if is_tty else None
+    inject_r, inject_w = os.pipe()
+    stop_event = threading.Event()
+
+    query = {
+        "name": os.path.basename(cmd[0]),
+        "command": " ".join(cmd),
+        "cwd": os.getcwd(),
+        "pid": str(pid),
+        "label": opts["label"],
+    }
+    thread = threading.Thread(
+        target=sse_worker,
+        args=(
+            base_url,
+            query,
+            inject_w,
+            stop_event,
+            opts["bracketed_paste"],
+            opts["submit_delay"],
+        ),
+        daemon=True,
+    )
+    thread.start()
+
+    exit_code = 0
+    try:
+        if is_tty:
+            tty.setraw(stdin_fd)
+        watch_fds = [master_fd, inject_r]
+        if is_tty or not sys.stdin.closed:
+            watch_fds.append(stdin_fd)
+
+        while True:
+            try:
+                ready, _, _ = select.select(watch_fds, [], [])
+            except InterruptedError:
+                continue
+
+            if master_fd in ready:
+                try:
+                    chunk = os.read(master_fd, 65536)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                write_all(stdout_fd, chunk)
+
+            if stdin_fd in ready:
+                try:
+                    chunk = os.read(stdin_fd, 4096)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    if stdin_fd in watch_fds:
+                        watch_fds.remove(stdin_fd)
+                else:
+                    try:
+                        write_all(master_fd, chunk)
+                    except OSError:
+                        break
+
+            if inject_r in ready:
+                try:
+                    chunk = os.read(inject_r, 16384)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    try:
+                        write_all(master_fd, chunk)
+                    except OSError:
+                        break
+    finally:
+        stop_event.set()
+        signal.signal(signal.SIGWINCH, prev_winch)
+        if orig_tty is not None:
+            try:
+                termios.tcsetattr(stdin_fd, termios.TCSADRAIN, orig_tty)
+            except termios.error:
+                pass
+        for fd in (master_fd, inject_r, inject_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            _, status = os.waitpid(pid, 0)
+            if os.WIFEXITED(status):
+                exit_code = os.WEXITSTATUS(status)
+            elif os.WIFSIGNALED(status):
+                exit_code = 128 + os.WTERMSIG(status)
+        except ChildProcessError:
+            pass
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

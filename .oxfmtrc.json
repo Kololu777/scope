@@ -1,0 +1,9 @@
+{
+  "ignorePatterns": [
+    "package-lock.json",
+    "dist/**",
+    "public/demo/photos/**",
+    "test-results/**",
+    ".scope-local/**"
+  ]
+}

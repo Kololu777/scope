@@ -1,0 +1,38 @@
+{
+  "name": "scope-review",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/local-scope.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "oxlint src tests scripts vite.config.ts",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "test": "playwright test",
+    "hooks": "lefthook install",
+    "model:check": "node scripts/check-model.mjs",
+    "release:local": "tsc --noEmit && node scripts/local-scope.mjs publish"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "modern-screenshot": "^4.7.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "^0.25.0",
+    "lefthook": "^2.0.0",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.32.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.0"
+  }
+}

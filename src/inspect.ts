@@ -1,0 +1,97 @@
+import type { Measure, PageView, Point, Size } from "./model";
+
+export function toggleKeyPressed(event: KeyboardEvent, key: string) {
+  const target = event.target as Element | null;
+  return (
+    key &&
+    event.key.toLowerCase() === key &&
+    !event.isComposing &&
+    !event.repeat &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !target?.closest?.("input,textarea,select,[contenteditable=true]")
+  );
+}
+export function pageView(win: Window): PageView {
+  return { scroll: { x: win.scrollX, y: win.scrollY }, href: win.location.href };
+}
+export function listenForViewChanges(win: Window, notify: () => void, signal?: AbortSignal) {
+  win.addEventListener("scroll", notify, { signal, passive: true });
+  win.addEventListener("hashchange", notify, { signal });
+  win.addEventListener("popstate", notify, { signal });
+  // Also covers same-document pushState / replaceState in supporting browsers.
+  const navigation = (win as Window & { navigation?: EventTarget }).navigation;
+  navigation?.addEventListener("currententrychange", notify, { signal });
+}
+function selectorFor(el: Element): string {
+  const path = [];
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    if (node.id) {
+      path.unshift("#" + CSS.escape(node.id));
+      break;
+    }
+    const tag = node.localName;
+    const siblings = [...(node.parentElement?.children || [])].filter((s) => s.localName === tag);
+    path.unshift(
+      tag + (siblings.length > 1 ? ":nth-of-type(" + (siblings.indexOf(node) + 1) + ")" : ""),
+    );
+    if (node.hasAttribute("data-scope-component")) {
+      const value = node.getAttribute("data-scope-component") || "";
+      const selector = '[data-scope-component="' + CSS.escape(value) + '"]';
+      if (value && node.ownerDocument.querySelectorAll(selector).length === 1) {
+        path[0] = selector;
+        break;
+      }
+    }
+  }
+  return path.join(" > ");
+}
+export function measure(win: Window, p: Point): Measure | null {
+  const el = win.document.elementFromPoint(p.x, p.y);
+  if (!el) return null;
+  const css = win.getComputedStyle(el),
+    rect = el.getBoundingClientRect();
+  const round = Math.round;
+  return {
+    selector: selectorFor(el),
+    tag: el.localName,
+    rect: {
+      x: round(rect.x),
+      y: round(rect.y),
+      width: round(rect.width),
+      height: round(rect.height),
+    },
+    display: css.display,
+    layout: css.display.includes("grid")
+      ? css.gridTemplateColumns
+      : css.display.includes("flex")
+        ? css.flexDirection + " / " + css.alignItems
+        : "",
+    gap: css.gap,
+    padding: css.padding,
+    margin: css.margin,
+    font: css.fontSize + " / " + css.lineHeight,
+    color: css.color,
+    source: el.closest("[data-scope-source]")?.getAttribute("data-scope-source") || undefined,
+  };
+}
+export async function capture(win: Window, size: Size, outerReview = false) {
+  const { domToPng } = await import("modern-screenshot");
+  await win.document.fonts.ready;
+  return domToPng(win.document.documentElement, {
+    width: size.width,
+    height: size.height,
+    scale: Math.min(1, 1600 / size.width),
+    features: { restoreScrollPosition: true },
+    filter: (node) =>
+      !(
+        outerReview &&
+        node.ownerDocument === win.document &&
+        node.nodeType === 1 &&
+        (node as Element).matches("dialog,[data-outer-annotations]")
+      ) &&
+      !["SCRIPT", "HEAD"].includes(node.nodeName) &&
+      !(node.nodeName === "IFRAME" && (node as Element).id.startsWith("__SANDBOX__")),
+  });
+}

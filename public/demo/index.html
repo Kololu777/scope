@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Alpine Journal</title>
+    <link rel="stylesheet" href="./journal.css" />
+    <script src="./journal.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <section class="cover" id="cover" aria-labelledby="cover-title">
+        <div class="cover-photo"><img id="cover-img" alt="" /></div>
+        <header class="masthead">
+          <a class="brand" href="#cover" aria-label="Alpine Journal cover">
+            <svg viewBox="0 0 44 28" fill="none" aria-hidden="true">
+              <path
+                d="M2 25 15.5 3l7 11.4 4.7-7.4L41 25H2Z"
+                stroke="currentColor"
+                stroke-width="2.7"
+                stroke-linejoin="round"
+              />
+              <path
+                d="m10 18 5.5-8 4.2 6.6M22 25l5.3-9 5.9 9"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linejoin="round"
+              />
+            </svg>
+            Alpine Journal
+          </a>
+          <nav aria-label="Journal navigation">
+            <a href="#story">Field notes</a>
+            <a href="#about">About</a>
+          </nav>
+        </header>
+        <div class="cover-copy">
+          <p class="folio" id="category"></p>
+          <h1 id="cover-title"><span id="first-line"></span><em id="second-line"></em></h1>
+          <a class="read" href="#story">Read the story</a>
+        </div>
+        <footer class="cover-footer">
+          <span id="region"></span><span>The field collection</span>
+        </footer>
+      </section>
+      <article id="story">
+        <div class="story-text">
+          <p class="folio">Field notes</p>
+          <h2 id="story-title"></h2>
+          <p id="story-intro"></p>
+          <p id="story-end"></p>
+          <a href="#cover">Back to the cover</a>
+        </div>
+        <img src="./photos/ridge.jpg" alt="A mountain valley framed by spruce" />
+      </article>
+      <section class="about" id="about" aria-labelledby="about-title">
+        <p class="folio">About</p>
+        <h2 id="about-title">Alpine Journal</h2>
+        <p>
+          A collection of field notes on the places, seasons and quiet moments found in the
+          mountains.
+        </p>
+        <a href="#cover">Back to the cover</a>
+      </section>
+    </main>
+  </body>
+</html>

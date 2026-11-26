@@ -1,0 +1,334 @@
+:root {
+  font-family: Inter, Arial, sans-serif;
+  color: #27291e;
+  background: #f6f3e9;
+  --serif: "Baskervville", "Baskerville", Georgia, "Times New Roman", serif;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  scrollbar-width: none;
+}
+body::-webkit-scrollbar {
+  display: none;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+a:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 5px;
+}
+.cover {
+  width: 100%;
+  height: 100vh;
+  min-height: 36vw;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #172c3e;
+  color: #fffaf0;
+}
+.cover-photo {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.cover-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cover-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.masthead {
+  position: absolute;
+  inset: 0 6% auto;
+  height: 16%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.36);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75vw;
+  font: 600 2.35vw var(--serif);
+  letter-spacing: -0.055em;
+}
+.brand svg {
+  width: 3.35vw;
+}
+nav {
+  display: flex;
+  gap: 2.5vw;
+  font-size: 1.14vw;
+  font-weight: 550;
+}
+.cover-copy {
+  position: absolute;
+  left: 7%;
+  top: 30%;
+}
+.folio,
+.cover-footer {
+  font:
+    600 1.05vw/1.35 Inter,
+    Arial,
+    sans-serif;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+.folio {
+  margin: 0 0 1.55vw;
+}
+h1,
+h2 {
+  font-family: var(--serif);
+  font-weight: 400;
+}
+h1 {
+  margin: 0;
+  font-size: 9.7vw;
+  letter-spacing: -0.058em;
+  line-height: 0.88;
+}
+h1 span,
+h1 em {
+  display: block;
+}
+h1 em {
+  font-weight: 400;
+}
+.read {
+  display: inline-block;
+  margin-top: 2.8vw;
+  padding: 1.04vw 1.8vw;
+  border: 1.5px solid currentColor;
+  border-radius: 100px;
+  font-size: 1.18vw;
+  font-weight: 600;
+}
+.read:hover {
+  background: rgba(255, 255, 255, 0.15);
+  text-decoration: none;
+}
+.cover-footer {
+  position: absolute;
+  inset: auto 6% 5.3%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82vw;
+}
+[data-variant="a"] .cover-photo img {
+  object-position: 50% 58%;
+}
+[data-variant="a"] .cover-photo::after {
+  background:
+    linear-gradient(90deg, rgba(6, 22, 37, 0.66), rgba(8, 28, 47, 0.05) 70%),
+    linear-gradient(0deg, rgba(9, 24, 38, 0.22), transparent 38%);
+}
+[data-variant="a"] .read {
+  color: #122032;
+  background: #fffcf0;
+  border-color: #fffcf0;
+}
+[data-variant="b"] .cover {
+  background: #f0ecdd;
+  color: #282d20;
+}
+[data-variant="b"] .masthead {
+  border-color: #9d9c8d;
+}
+[data-variant="b"] .cover-photo {
+  inset: 21% 5.3% 8.2% 50%;
+}
+[data-variant="b"] .cover-photo img {
+  object-position: 43% 50%;
+}
+[data-variant="b"] .cover-copy {
+  left: 6%;
+  top: 31%;
+}
+[data-variant="b"] h1 {
+  font-size: 10.3vw;
+}
+[data-variant="b"] .read,
+[data-variant="c"] .read {
+  border: 0;
+  border-bottom: 1.5px solid currentColor;
+  border-radius: 0;
+  padding: 0 0 0.35vw;
+}
+[data-variant="b"] .cover-footer {
+  bottom: 3%;
+}
+[data-variant="c"] .cover {
+  color: #eeefce;
+  background: #183b32;
+}
+[data-variant="c"] .masthead {
+  border-color: rgba(220, 233, 190, 0.45);
+}
+[data-variant="c"] .cover-photo {
+  inset: 22% 54.5% 12% 6%;
+}
+[data-variant="c"] .cover-photo img {
+  object-position: 52% 50%;
+}
+[data-variant="c"] .cover-copy {
+  left: 50.5%;
+  top: 31%;
+}
+[data-variant="c"] h1 {
+  font-size: 9.6vw;
+}
+[data-variant="c"] .read {
+  color: #eeefce;
+}
+[data-variant="d"] .cover {
+  background: #86674a;
+}
+[data-variant="d"] .cover-photo img {
+  object-position: center;
+}
+[data-variant="d"] .cover-photo::after {
+  background: linear-gradient(
+    180deg,
+    rgba(43, 29, 24, 0.32),
+    rgba(58, 39, 27, 0.34) 55%,
+    rgba(37, 24, 22, 0.28)
+  );
+}
+[data-variant="d"] .cover-copy {
+  left: 0;
+  right: 0;
+  top: 28%;
+  text-align: center;
+}
+[data-variant="d"] h1 {
+  font-size: 9.1vw;
+}
+[data-variant="d"] .read {
+  margin-top: 2vw;
+}
+#story {
+  padding: 8vw 6vw;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5vw;
+  align-items: center;
+  min-height: 100vh;
+}
+#story img {
+  width: 100%;
+  height: 31vw;
+  object-fit: cover;
+}
+#story h2,
+.about h2 {
+  margin: 0 0 2vw;
+  font-size: 5.8vw;
+  line-height: 0.96;
+  letter-spacing: -0.04em;
+}
+.story-text > p:not(.folio),
+.about > p:not(.folio) {
+  font: 400 2vw/1.5 var(--serif);
+}
+.story-text a,
+.about a {
+  display: inline-block;
+  margin-top: 1.5vw;
+  font-size: 1.5vw;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+.about {
+  padding: 8vw 15vw;
+  text-align: center;
+  color: #eff1d7;
+  background: #193a30;
+  min-height: 72vh;
+}
+@media (max-aspect-ratio: 1/1) {
+  .cover {
+    min-height: 108vw;
+  }
+  .masthead {
+    height: 11%;
+  }
+  .brand {
+    font-size: 4.7vw;
+  }
+  .brand svg {
+    width: 6.8vw;
+  }
+  nav {
+    gap: 4vw;
+    font-size: 2.8vw;
+  }
+  .folio {
+    margin-bottom: 3vw;
+    font-size: 2.5vw;
+  }
+  h1 {
+    font-size: 16vw;
+  }
+  .read {
+    padding: 2.4vw 4vw;
+    font-size: 2.7vw;
+  }
+  .cover-footer {
+    font-size: 2vw;
+  }
+  [data-variant="b"] .cover-photo,
+  [data-variant="c"] .cover-photo {
+    inset: 15% 6% 48%;
+  }
+  [data-variant="b"] .cover-copy,
+  [data-variant="c"] .cover-copy {
+    left: 6%;
+    top: 57%;
+  }
+  [data-variant="b"] h1,
+  [data-variant="c"] h1,
+  [data-variant="d"] h1 {
+    font-size: 13vw;
+  }
+  [data-variant="d"] .cover-copy {
+    top: 36%;
+  }
+  #story {
+    grid-template-columns: 1fr;
+    padding: 13vw 7vw;
+  }
+  #story img {
+    height: 55vw;
+  }
+  #story h2,
+  .about h2 {
+    font-size: 10vw;
+  }
+  .story-text > p:not(.folio),
+  .about > p:not(.folio) {
+    font-size: 4.5vw;
+  }
+  .story-text a,
+  .about a {
+    font-size: 3.6vw;
+  }
+}

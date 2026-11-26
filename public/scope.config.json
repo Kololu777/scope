@@ -1,0 +1,11 @@
+{
+  "project": "Tally",
+  "viewport": { "width": 1920, "height": 1080 },
+  "variants": [
+    { "id": "a", "name": "Tally", "url": "/counter/" },
+    { "id": "b", "name": "Tally", "url": "/counter/" },
+    { "id": "c", "name": "Tally", "url": "/counter/" },
+    { "id": "d", "name": "Tally", "url": "/counter/" }
+  ],
+  "shortcuts": {}
+}
