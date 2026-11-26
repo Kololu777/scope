@@ -1,4 +1,11 @@
-import { capture, measure, pageView, toggleKeyPressed, listenForViewChanges } from "./inspect";
+import {
+  capture,
+  measure,
+  pageLinks,
+  pageView,
+  toggleKeyPressed,
+  listenForViewChanges,
+} from "./inspect";
 import type { Point } from "./model";
 const script = document.currentScript as HTMLScriptElement | null;
 const configured = script?.getAttribute("data-scope-origin");
@@ -33,6 +40,7 @@ if (configured && parent !== window) {
       else if (msg.op === "capture")
         result = await capture(window, { width: innerWidth, height: innerHeight });
       else if (msg.op === "view") result = pageView(window);
+      else if (msg.op === "links") result = pageLinks(window);
       else return;
       parent.postMessage({ channel: "scope:reply", id: msg.id, result }, origin);
     } catch {

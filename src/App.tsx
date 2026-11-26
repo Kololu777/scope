@@ -17,9 +17,11 @@ import {
   CloudUpload,
   Code2,
   Focus,
+  GitBranch,
   Grid2X2,
   Keyboard,
   Layers2,
+  LayoutGrid,
   MonitorSmartphone,
   Move,
   PanelRight,
@@ -33,6 +35,14 @@ import { Inspector } from "./Inspector";
 import { Kanban } from "./Kanban";
 import { AgentDialog } from "./AgentDialog";
 import { ResponsiveCanvas } from "./ResponsiveCanvas";
+import {
+  autoFlowLayout,
+  detectFlowEdgesAsync,
+  discoverFramePaths,
+  flowPositions,
+  originOf,
+  type FlowEdge,
+} from "./routes";
 import {
   deviceCatalog,
   resolveActiveDevices,
@@ -75,7 +85,7 @@ import type {
 } from "./model";
 type Modal =
   | { type: "export" | "keys" | "kanban" | "viewport" | "agent" }
-  | { type: "variant"; variant: Variant | null }
+  | { type: "variant"; variant: Variant | null; bulk?: boolean }
   | { type: "resolution"; mark: Mark; fromKanban?: boolean }
   | { type: "mark"; mark: Mark; existing: boolean }
   | null;
@@ -83,6 +93,8 @@ type AppProps = {
   config: Config;
   selfReview: boolean;
   customId?: string;
+  defaultView?: BoardView;
+  initialPositions?: Record<string, Point>;
   keyTrial?: string;
   rectangleMode?: RectangleMode;
   trial?: boolean;
@@ -102,6 +114,8 @@ function BoardApp({
   config: baseConfig,
   selfReview,
   customId,
+  defaultView,
+  initialPositions,
   rectangleMode = "edge",
   trial = false,
   storageKey,
@@ -144,8 +158,11 @@ function BoardApp({
   const [tool, setTool] = useViewState<Tool>("tool", "select"),
     [annotate, setAnnotate] = useViewState("annotate", true),
     [tab, setTab] = useViewState<"notes" | "layout">("tab", "notes");
-  const [view, setView] = useViewState<BoardView>("view", "grid"),
+  const [view, setView] = useViewState<BoardView>("view", defaultView ?? "grid"),
     [responsiveCanvas, setResponsiveCanvas] = useViewState("canvas.responsive", false),
+    [showFlowLines, setShowFlowLines] = useViewState("canvas.flowLines", true),
+    [flowEdges, setFlowEdges] = useState<FlowEdge[]>([]),
+    [flowScanTick, setFlowScanTick] = useState(0),
     [defaultDeviceTick, setDefaultDeviceTick] = useState(0),
     [savedDefaultMsg, setSavedDefaultMsg] = useState(false),
     [modal, setModal] = useViewState<Modal>("modal", null);
@@ -236,6 +253,23 @@ function BoardApp({
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const responsiveFrames = useRef(new Map<string, HTMLIFrameElement>());
   const measureToken = useRef(0);
+  const flowToken = useRef(0);
+  const rescanFlowEdges = useCallback(() => {
+    const token = ++flowToken.current;
+    void detectFlowEdgesAsync(board.variants, frames.current).then((edges) => {
+      if (token === flowToken.current) setFlowEdges(edges);
+    });
+  }, [board.variants]);
+  useEffect(() => {
+    if (normalizedView !== "canvas" || responsiveCanvas || !showFlowLines) return;
+    rescanFlowEdges();
+    const t1 = window.setTimeout(rescanFlowEdges, 350);
+    const t2 = window.setTimeout(rescanFlowEdges, 1100);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [normalizedView, responsiveCanvas, showFlowLines, flowScanTick, rescanFlowEdges]);
   const change = useCallback(
     (updater: (b: Board) => Board) =>
       setHistory((h) => {
@@ -527,6 +561,37 @@ function BoardApp({
     activate(v.id);
     setModal(null);
   }
+  function addManyVariants(items: Variant[], openCanvas: boolean) {
+    if (!items.length) return;
+    change((b) => {
+      const nextVariants = [...b.variants, ...items];
+      const positions =
+        b.variants.length === 1 && !b.canvasPositions
+          ? autoFlowLayout(
+              nextVariants,
+              items.map((item) => ({
+                id: b.variants[0].id + "->" + item.id,
+                from: b.variants[0].id,
+                to: item.id,
+                label: "",
+              })),
+              config.viewport,
+            )
+          : flowPositions(nextVariants, config.viewport, b.canvasPositions);
+      return {
+        ...b,
+        variants: nextVariants,
+        canvasPositions: positions,
+      };
+    });
+    activate(items[0].id);
+    setFlowScanTick((n) => n + 1);
+    if (openCanvas) {
+      setResponsiveCanvas(false);
+      showView("canvas");
+    }
+    setModal(null);
+  }
   function annotateElement(target: Measure) {
     const r = target.rect;
     const mark: Mark = {
@@ -683,16 +748,60 @@ function BoardApp({
                 </button>
               </div>
               {normalizedView === "canvas" && (
-                <button
-                  type="button"
-                  className={"btn responsive-expand-btn" + (responsiveCanvas ? " active" : "")}
-                  aria-pressed={responsiveCanvas}
-                  title="選択中の候補を複数端末サイズで並べて確認"
-                  onClick={() => setResponsiveCanvas((v) => !v)}
-                >
-                  <MonitorSmartphone size={15} />
-                  レスポンシブ展開
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={"btn responsive-expand-btn" + (responsiveCanvas ? " active" : "")}
+                    aria-pressed={responsiveCanvas}
+                    title="選択中の候補を複数端末サイズで並べて確認"
+                    onClick={() => setResponsiveCanvas((v) => !v)}
+                  >
+                    <MonitorSmartphone size={15} />
+                    レスポンシブ展開
+                  </button>
+                  {!responsiveCanvas && (
+                    <>
+                      <button
+                        type="button"
+                        className={"btn canvas-flow-btn" + (showFlowLines ? " active" : "")}
+                        aria-pressed={showFlowLines}
+                        title="画面間のリンク遷移を線で表示"
+                        onClick={() => setShowFlowLines((v) => !v)}
+                      >
+                        <GitBranch size={15} />
+                        遷移線{flowEdges.length > 0 ? ` (${flowEdges.length})` : ""}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn canvas-flow-btn"
+                        title="遷移構造に合わせて画面カードを自動で整列"
+                        onClick={() => {
+                          void detectFlowEdgesAsync(board.variants, frames.current).then(
+                            (edges) => {
+                              setFlowEdges(edges);
+                              change((b) => ({
+                                ...b,
+                                canvasPositions: autoFlowLayout(b.variants, edges, config.viewport),
+                              }));
+                            },
+                          );
+                        }}
+                      >
+                        <LayoutGrid size={15} />
+                        自動整列
+                      </button>
+                      <button
+                        type="button"
+                        className="btn canvas-flow-btn"
+                        title="/home, /work など複数ルートを一括で無限キャンバスに追加"
+                        onClick={() => setModal({ type: "variant", variant: null, bulk: true })}
+                      >
+                        <Layers2 size={15} />
+                        複数ルート追加
+                      </button>
+                    </>
+                  )}
+                </>
               )}
               {normalizedView !== "canvas" && (
                 <GridZoom
@@ -900,7 +1009,14 @@ function BoardApp({
                 view={normalizedView}
                 size={config.viewport}
                 variants={board.variants}
-                positions={board.canvasPositions}
+                positions={
+                  board.canvasPositions ??
+                  initialPositions ??
+                  (defaultView === "canvas"
+                    ? flowPositions(board.variants, config.viewport)
+                    : undefined)
+                }
+                flowEdges={showFlowLines ? flowEdges : []}
                 ink={{
                   enabled: (annotate && tab === "notes") || !!editingCanvas,
                   tool,
@@ -931,7 +1047,17 @@ function BoardApp({
                   setTool("select");
                 }}
                 onPlace={(id, at) =>
-                  change((b) => ({ ...b, canvasPositions: { ...b.canvasPositions, [id]: at } }))
+                  change((b) => ({
+                    ...b,
+                    canvasPositions: {
+                      ...(b.canvasPositions ??
+                        initialPositions ??
+                        (defaultView === "canvas"
+                          ? flowPositions(b.variants, config.viewport)
+                          : {})),
+                      [id]: at,
+                    },
+                  }))
                 }
               >
                 {(v, i) => (
@@ -978,6 +1104,7 @@ function BoardApp({
                     onPrefer={() => prefer(v.id)}
                     onView={(view) => viewChange(v.id, view)}
                     onReady={(el) => {
+                      setFlowScanTick((n) => n + 1);
                       let recommended = 0;
                       try {
                         recommended = Number(
@@ -1173,8 +1300,12 @@ function BoardApp({
       {modal?.type === "variant" && (
         <VariantForm
           variant={modal.variant}
+          initialMode={modal.bulk ? "bulk" : "single"}
+          defaultBaseUrl={originOf(current.url)}
           onClose={() => setModal(null)}
           onSave={updateVariant}
+          onSaveMany={addManyVariants}
+          onDiscoverLinks={() => discoverFramePaths(frames.current.get(current.id), current.url)}
           onRemove={
             modal.variant && board.variants.length > 1
               ? () => {

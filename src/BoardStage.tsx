@@ -6,8 +6,86 @@ import type { Point, Size, Variant } from "./model";
 
 import { canvasLayout, cardWidth, type Camera } from "./canvas-layout";
 import { CanvasInk, type CanvasInkProps } from "./CanvasInk";
+import type { FlowEdge } from "./routes";
 
 export type BoardView = "grid" | "single" | "canvas";
+
+function edgeCurve(
+  a: Point,
+  b: Point,
+  cardH: number,
+  bidirectional: boolean,
+  reverse: boolean,
+  fanOffset: number,
+) {
+  const acx = a.x + cardWidth / 2;
+  const acy = a.y + cardH / 2;
+  const bcx = b.x + cardWidth / 2;
+  const bcy = b.y + cardH / 2;
+  const dx = bcx - acx;
+  const dy = bcy - acy;
+  const sign = reverse ? -1 : 1;
+
+  // Vertical hierarchy (top -> bottom or bottom -> top) when cards are clearly on different rows.
+  if (Math.abs(dy) >= cardH * 0.7) {
+    const down = dy >= 0;
+    const biOffset = bidirectional ? sign * 28 : 0;
+    const sx = acx + fanOffset + biOffset;
+    const ex = bcx + biOffset;
+    const sy = down ? a.y + cardH : a.y;
+    const ey = down ? b.y : b.y + cardH;
+    const span = Math.abs(ey - sy);
+    const bend = Math.max(56, Math.min(180, span * 0.55));
+    const c1y = sy + (down ? bend : -bend);
+    const c2y = ey + (down ? -bend : bend);
+    const t = fanOffset !== 0 ? (down ? 0.62 : 0.38) : 0.5;
+    const mt = 1 - t;
+    const mx = mt * mt * mt * sx + 3 * mt * mt * t * sx + 3 * mt * t * t * ex + t * t * t * ex;
+    const my = mt * mt * mt * sy + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * ey;
+    return {
+      d: `M ${sx} ${sy} C ${sx} ${c1y}, ${ex} ${c2y}, ${ex} ${ey}`,
+      sx,
+      sy,
+      mx,
+      my,
+    };
+  }
+
+  // Same horizontal strip with an intermediate screen between A and B: arch over top / under bottom.
+  if (Math.abs(dy) < cardH * 0.45 && Math.abs(dx) > cardWidth * 1.35) {
+    const archOver = dx >= 0;
+    const sx = acx + (archOver ? 24 : -24);
+    const ex = bcx + (archOver ? -24 : 24);
+    const sy = archOver ? a.y : a.y + cardH;
+    const ey = archOver ? b.y : b.y + cardH;
+    const lift = Math.min(220, 76 + Math.abs(dx) * 0.08);
+    const cy = archOver ? Math.min(sy, ey) - lift : Math.max(sy, ey) + lift;
+    return {
+      d: `M ${sx} ${sy} C ${sx} ${cy}, ${ex} ${cy}, ${ex} ${ey}`,
+      sx,
+      sy,
+      mx: (sx + ex) / 2,
+      my: (sy + ey) * 0.125 + cy * 0.75,
+    };
+  }
+
+  const right = dx >= 0;
+  const offset = bidirectional ? sign * 28 : 0;
+  const sx = right ? a.x + cardWidth : a.x;
+  const ex = right ? b.x : b.x + cardWidth;
+  const sy = acy + offset + fanOffset * 0.35;
+  const ey = bcy + offset;
+  const bend = Math.max(48, Math.min(200, Math.abs(ex - sx) * 0.45));
+  const c1x = sx + (right ? bend : -bend);
+  const c2x = ex + (right ? -bend : bend);
+  return {
+    d: `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ey}, ${ex} ${ey}`,
+    sx,
+    sy,
+    mx: (sx + ex) / 2,
+    my: (sy + ey) / 2,
+  };
+}
 
 type Gesture = {
   pointerId: number;
@@ -23,6 +101,7 @@ type Props = {
   size: Size;
   variants: Variant[];
   positions?: Record<string, Point>;
+  flowEdges?: FlowEdge[];
   selected: string;
   hand: boolean;
   onToggleHand: () => void;
@@ -49,6 +128,7 @@ export function BoardStage({
   size,
   variants,
   positions,
+  flowEdges = [],
   selected,
   hand,
   onToggleHand,
@@ -94,13 +174,35 @@ export function BoardStage({
     observer.observe(el);
     return () => observer.disconnect();
   }, [free]);
-  const { locations, left, top, width, height } = canvasLayout(
+  const { locations, cardHeight, left, top, width, height } = canvasLayout(
     variants,
     positions,
     size,
     viewport.header,
     ink.marks,
   );
+  const livePositions = new Map<string, Point>(
+    variants.map((v, i) => [v.id, dragCard?.id === v.id ? dragCard.at : locations[i]]),
+  );
+  const edgeKeys = new Set(flowEdges.map((e) => e.from + "->" + e.to));
+  // Spread outgoing anchor points along the source edge ordered by destination X so hub fan-outs stay clean.
+  const fanOffsets = new Map<string, number>();
+  const bySource = new Map<string, FlowEdge[]>();
+  for (const e of flowEdges) {
+    const list = bySource.get(e.from) ?? [];
+    list.push(e);
+    bySource.set(e.from, list);
+  }
+  for (const list of bySource.values()) {
+    if (list.length <= 1) continue;
+    const sorted = [...list].sort(
+      (u, v) => (livePositions.get(u.to)?.x ?? 0) - (livePositions.get(v.to)?.x ?? 0),
+    );
+    const spread = Math.min(cardWidth * 0.6, (sorted.length - 1) * 90);
+    sorted.forEach((e, idx) => {
+      fanOffsets.set(e.id, -spread / 2 + (spread * idx) / (sorted.length - 1));
+    });
+  }
   const [paintHost, setPaintHost] = useState<HTMLDivElement | null>(null);
   const penDown = useRef(false);
   const fit = Math.max(
@@ -300,6 +402,66 @@ export function BoardStage({
             </div>
           );
         })}
+        {free && flowEdges.length > 0 && (
+          <svg className="flow-links-layer" aria-label="画面間の遷移線">
+            <defs>
+              <marker
+                id="scope-flow-arrow"
+                viewBox="0 0 12 12"
+                refX="10"
+                refY="6"
+                markerWidth="8"
+                markerHeight="8"
+                orient="auto-start-reverse"
+              >
+                <path d="M 1 1.5 L 10.5 6 L 1 10.5 z" fill="#7c56e8" />
+              </marker>
+            </defs>
+            {flowEdges.map((edge) => {
+              const a = livePositions.get(edge.from);
+              const b = livePositions.get(edge.to);
+              if (!a || !b) return null;
+              const bidirectional = edgeKeys.has(edge.to + "->" + edge.from);
+              const reverse = bidirectional && edge.from > edge.to;
+              const geom = edgeCurve(
+                a,
+                b,
+                cardHeight,
+                bidirectional,
+                reverse,
+                fanOffsets.get(edge.id) ?? 0,
+              );
+              const pillW = Math.max(46, edge.label.length * 11 + 18);
+              return (
+                <g
+                  key={edge.id}
+                  className="flow-edge"
+                  data-flow-from={edge.from}
+                  data-flow-to={edge.to}
+                >
+                  <path className="flow-edge-halo" d={geom.d} />
+                  <path className="flow-edge-line" d={geom.d} markerEnd="url(#scope-flow-arrow)" />
+                  <circle className="flow-edge-dot" cx={geom.sx} cy={geom.sy} r={5} />
+                  {edge.label && (
+                    <g transform={`translate(${geom.mx}, ${geom.my})`}>
+                      <rect
+                        className="flow-edge-pill"
+                        x={-pillW / 2}
+                        y={-12}
+                        width={pillW}
+                        height={24}
+                        rx={12}
+                      />
+                      <text className="flow-edge-label" y={4} textAnchor="middle">
+                        {edge.label}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        )}
       </div>
       {free && (
         <div

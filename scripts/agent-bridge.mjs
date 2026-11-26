@@ -70,6 +70,99 @@ export function makeDispatchInstruction(exportId) {
   return `Scope MCP の get_export("${exportId}") を呼んでレビュー内容と画像を確認し、対応してください。終わったら report_feedback_status で exportId "${exportId}" の完了報告をしてください。`;
 }
 
+function dedupeRepeatedPhrase(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    for (let len = 1; len <= Math.floor(words.length / 2); len++) {
+      if (words.length % len !== 0) continue;
+      const chunk = words.slice(0, len).join(" ");
+      let repeated = true;
+      for (let i = len; i < words.length; i += len) {
+        if (
+          words
+            .slice(i, i + len)
+            .join(" ")
+            .toLowerCase() !== chunk.toLowerCase()
+        ) {
+          repeated = false;
+          break;
+        }
+      }
+      if (repeated) return chunk;
+    }
+  }
+  return text;
+}
+
+function cleanHtmlLabel(rawInner, ariaLabel) {
+  const plain = rawInner
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  const deduped = dedupeRepeatedPhrase(plain);
+  const aria = (ariaLabel ?? "").replace(/\s+/g, " ").trim();
+  const picked = deduped && deduped.length <= 22 ? deduped : aria || deduped;
+  if (!picked) return "";
+  return picked.length > 18 ? picked.slice(0, 17) + "…" : picked;
+}
+
+function extractSameOriginLinks(html, finalUrl) {
+  const base = new URL(finalUrl);
+  const stripped = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+
+  const navRanges = [];
+  const navRe = /<nav\b[^>]*>[\s\S]*?<\/nav>/gi;
+  for (const m of stripped.matchAll(navRe)) {
+    const body = m[0];
+    const count = (body.match(/<a\b[^>]*href=/gi) ?? []).length;
+    if (count >= 3 && typeof m.index === "number") {
+      navRanges.push([m.index, m.index + body.length]);
+    }
+  }
+  const inGlobalNav = (idx) => navRanges.some(([a, b]) => idx >= a && idx < b);
+
+  const byHref = new Map();
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  for (const m of stripped.matchAll(anchorRe)) {
+    const attrs = m[1];
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "").trim();
+    if (
+      !rawHref ||
+      rawHref === "#" ||
+      rawHref.startsWith("mailto:") ||
+      rawHref.startsWith("tel:") ||
+      rawHref.startsWith("javascript:")
+    )
+      continue;
+    let resolved;
+    try {
+      resolved = new URL(rawHref, base.href);
+    } catch {
+      continue;
+    }
+    if (resolved.origin !== base.origin) continue;
+    const ariaMatch = /\baria-label\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const label = cleanHtmlLabel(m[2], ariaMatch?.[1] ?? ariaMatch?.[2] ?? "");
+    const globalNav = typeof m.index === "number" ? inGlobalNav(m.index) : false;
+    const existing = byHref.get(resolved.href);
+    if (!existing) {
+      byHref.set(resolved.href, { href: resolved.href, label, globalNav });
+    } else {
+      if (existing.globalNav && !globalNav) existing.globalNav = false;
+      if (!existing.label && label) existing.label = label;
+    }
+  }
+  return Array.from(byHref.values());
+}
+
 export function createAgentBridge(options = {}) {
   const rootDir = resolve(
     options.rootDir ?? process.env.SCOPE_HANDOFF_DIR ?? join(".scope-local", "handoff"),
@@ -81,6 +174,8 @@ export function createAgentBridge(options = {}) {
   const agents = new Map();
   /** @type {Set<{ res: any, boardKey: string, timer: any }>} */
   const browsers = new Set();
+  /** @type {Map<string, { at: number, url: string, links: any[] }>} */
+  const linkCache = new Map();
 
   let updateQueue = Promise.resolve();
 
@@ -201,6 +296,50 @@ export function createAgentBridge(options = {}) {
     try {
       if (method === "GET" && path === "/api/agent/agents") {
         sendJson(res, 200, { agents: serializeAgents() });
+        return;
+      }
+
+      if (method === "GET" && path === "/api/agent/links") {
+        const rawTarget = url.searchParams.get("url") ?? "";
+        let target;
+        try {
+          target = new URL(rawTarget);
+        } catch {
+          sendJson(res, 400, { error: "Invalid url" });
+          return;
+        }
+        if (target.protocol !== "http:" && target.protocol !== "https:") {
+          sendJson(res, 400, { error: "Only http(s) URLs are supported" });
+          return;
+        }
+        const cacheKey = target.origin + target.pathname + target.search;
+        const cached = linkCache.get(cacheKey);
+        if (cached && Date.now() - cached.at < 60_000) {
+          sendJson(res, 200, { url: cached.url, links: cached.links });
+          return;
+        }
+        const response = await fetch(target.origin + target.pathname + target.search, {
+          redirect: "follow",
+          headers: {
+            "user-agent": "Mozilla/5.0 (compatible; ScopeWireframe/1.0)",
+            accept: "text/html,application/xhtml+xml",
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) {
+          sendJson(res, 502, { error: `HTTP ${response.status}` });
+          return;
+        }
+        const contentType = response.headers.get("content-type") ?? "";
+        if (!contentType.includes("html")) {
+          sendJson(res, 200, { url: response.url || target.href, links: [] });
+          return;
+        }
+        const html = await response.text();
+        const finalUrl = response.url || target.href;
+        const links = extractSameOriginLinks(html, finalUrl);
+        linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
+        sendJson(res, 200, { url: finalUrl, links });
         return;
       }
 

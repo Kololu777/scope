@@ -21,7 +21,12 @@ import { Dialog } from "./Dialog";
 import { GenreIconEditor, GenreTile } from "./GenreIconEditor";
 import { GlobalFeedbackKanban, persistMovedBoardNote } from "./GlobalFeedbackKanban";
 import { localGenreIcon, parseGenreIcon } from "./genre-icons";
-import { applyAgentUpdates, type AgentStatusUpdate, type ConnectedAgent } from "./agentBridge";
+import {
+  applyAgentUpdates,
+  subscribeAgentEvents,
+  type AgentStatusUpdate,
+  type ConnectedAgent,
+} from "./agentBridge";
 import {
   catalog,
   normalizeGenre,
@@ -34,6 +39,7 @@ import {
   type Workspace,
 } from "./workspaces";
 import { loadBoard, statusOf, validUrl, type Board, type Config } from "./model";
+import { flowPositions, mergeWorkspaceRoutes } from "./routes";
 
 type GalleryLayout = "grid" | "timeline" | "kanban";
 
@@ -148,13 +154,16 @@ function NewWorkspace({
   onClose: string;
   onSave: (w: LocalWorkspace) => Promise<void>;
 }) {
-  const [name, setName] = useState(""),
-    [url, setUrl] = useState(""),
-    [description, setDescription] = useState(""),
+  const initialParams = new URLSearchParams(location.search);
+  const [name, setName] = useState(initialParams.get("name") ?? ""),
+    [url, setUrl] = useState(initialParams.get("url") ?? ""),
+    [routesText, setRoutesText] = useState(""),
+    [description, setDescription] = useState(initialParams.get("description") ?? ""),
     [category, setCategory] = useState(genre ?? ""),
     [file, setFile] = useState<File | null>(null),
     [error, setError] = useState(""),
     [pending, setPending] = useState(false);
+  const parsedRoutes = mergeWorkspaceRoutes(url, routesText);
   return (
     <main className="workspace-create">
       <a className="gallery-back" href={onClose}>
@@ -170,13 +179,20 @@ function NewWorkspace({
             setError("名前とプレビュー URL を入力してください。");
             return;
           }
+          if (routesText.trim() && parsedRoutes.invalid.length) {
+            setError("無効なルートがあります: " + parsedRoutes.invalid[0]);
+            return;
+          }
           setPending(true);
           try {
+            const routes = parsedRoutes.items.length ? parsedRoutes.items : undefined;
             await onSave({
               id: crypto.randomUUID(),
               name: name.trim(),
               description: description.trim(),
-              url: url.trim(),
+              url: routes ? routes[0].url : url.trim(),
+              routes,
+              defaultView: routes && routes.length > 1 ? "canvas" : undefined,
               genre: normalizeGenre(category),
               createdAt: new Date().toISOString(),
               cover: file ? await thumbnail(file) : undefined,
@@ -200,6 +216,31 @@ function NewWorkspace({
             placeholder="http://localhost:3000/"
           />
         </label>
+        <label>
+          複数ルート（任意 · 無限キャンバスに一括配置）
+          <textarea
+            rows={4}
+            value={routesText}
+            onChange={(e) => setRoutesText(e.target.value)}
+            placeholder={"/home\n/work\n/settings"}
+          />
+        </label>
+        <p className="help">
+          1 行に 1 パス（または「画面名 | /path」）を書くと、プレビュー URL
+          を基準に全画面が無限キャンバスに横並びで開きます。
+        </p>
+        {parsedRoutes.items.length > 0 && (
+          <div className="bulk-route-preview" aria-label="展開されるルート">
+            <span>{parsedRoutes.items.length} 画面を無限キャンバスに横並び配置:</span>
+            <div className="bulk-route-pills">
+              {parsedRoutes.items.map((r) => (
+                <code className="bulk-route-pill" key={r.url}>
+                  {r.name}
+                </code>
+              ))}
+            </div>
+          </div>
+        )}
         <label>
           ジャンル
           <input
@@ -338,50 +379,19 @@ export function WorkspaceGallery({
       window.removeEventListener("pageshow", update);
     };
   }, []);
-  useEffect(() => {
-    let active = true;
-    fetch("/api/agent/status", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { updates?: AgentStatusUpdate[] } | null) => {
-        if (active && Array.isArray(data?.updates) && data.updates.length)
-          setAgentUpdates(data.updates);
-      })
-      .catch(() => {});
-    if (typeof EventSource === "undefined")
-      return () => {
-        active = false;
-      };
-    const source = new EventSource("/api/agent/events");
-    source.addEventListener("agents", (event) => {
-      if (!active) return;
-      try {
-        const data = JSON.parse((event as MessageEvent<string>).data) as {
-          agents?: ConnectedAgent[];
-        };
-        if (Array.isArray(data.agents)) setAgents(data.agents);
-      } catch {
-        // Ignore malformed payloads.
-      }
-    });
-    source.addEventListener("status", (event) => {
-      if (!active) return;
-      try {
-        const data = JSON.parse((event as MessageEvent<string>).data) as {
-          update?: AgentStatusUpdate;
-        };
-        if (data.update)
-          setAgentUpdates((prev) =>
-            prev.some((u) => u.id === data.update!.id) ? prev : [...prev, data.update!],
-          );
-      } catch {
-        // Ignore malformed payloads.
-      }
-    });
-    return () => {
-      active = false;
-      source.close();
-    };
-  }, []);
+  useEffect(
+    () =>
+      subscribeAgentEvents({
+        onAgents: setAgents,
+        onUpdates: (incoming) =>
+          setAgentUpdates((prev) => {
+            const seen = new Set(prev.map((u) => u.id));
+            const added = incoming.filter((u) => u?.id && !seen.has(u.id));
+            return added.length ? [...prev, ...added] : prev;
+          }),
+      }),
+    [],
+  );
   useEffect(() => {
     if (!selecting) return;
     const onKey = (e: KeyboardEvent) => {
@@ -565,6 +575,27 @@ export function WorkspaceGallery({
           onClose={back}
           onSave={async (w) => {
             await updateWorkspaces((items) => [...items, w]);
+            if (w.routes && w.routes.length > 1) {
+              const variants = w.routes.map((r, i) => ({
+                id: "r" + (i + 1),
+                name: r.name,
+                url: r.url,
+              }));
+              const wsConfig: Config = { ...config, project: w.name, variants };
+              const key = storageKeyFor(wsConfig, false, w.id);
+              const initial = loadBoard(key, wsConfig);
+              try {
+                localStorage.setItem(
+                  key,
+                  JSON.stringify({
+                    ...initial,
+                    canvasPositions: flowPositions(variants, wsConfig.viewport),
+                  }),
+                );
+              } catch {
+                /* Ignore storage quota errors for initial layout. */
+              }
+            }
             location.replace(galleryUrl(genre ? (w.genre ?? null) : null, layout));
           }}
         />

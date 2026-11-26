@@ -76,6 +76,47 @@ export function measure(win: Window, p: Point): Measure | null {
     source: el.closest("[data-scope-source]")?.getAttribute("data-scope-source") || undefined,
   };
 }
+export type PageLink = {
+  href: string;
+  label: string;
+  globalNav: boolean;
+};
+
+export function pageLinks(win: Window): PageLink[] {
+  const origin = win.location.origin;
+  const out: PageLink[] = [];
+  for (const anchor of Array.from(win.document.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+    const raw = anchor.getAttribute("href")?.trim() ?? "";
+    if (
+      !raw ||
+      raw === "#" ||
+      raw.startsWith("mailto:") ||
+      raw.startsWith("tel:") ||
+      raw.startsWith("javascript:")
+    )
+      continue;
+    let resolved: URL;
+    try {
+      resolved = new URL(raw, win.location.href);
+    } catch {
+      continue;
+    }
+    if (resolved.origin !== origin) continue;
+    const text = (anchor.textContent ?? "").replace(/\s+/g, " ").trim();
+    const aria = (anchor.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+    const picked = text && text.length <= 22 ? text : aria || text;
+    const label = picked.length > 18 ? picked.slice(0, 17) + "…" : picked;
+    const aside = anchor.closest("aside");
+    const nav = anchor.closest("nav");
+    const globalNav =
+      !!anchor.closest(".wf-sidebar") ||
+      (!!aside && !aside.closest("main") && aside.querySelectorAll("a[href]").length >= 3) ||
+      (!!nav && nav.querySelectorAll("a[href]").length >= 3);
+    out.push({ href: resolved.href, label, globalNav });
+  }
+  return out;
+}
+
 export async function capture(win: Window, size: Size, outerReview = false) {
   const { domToPng } = await import("modern-screenshot");
   await win.document.fonts.ready;

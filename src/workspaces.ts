@@ -15,12 +15,15 @@ export type Workspace = {
   updatedAt?: string;
   selfReview?: boolean;
   custom?: boolean;
+  defaultView?: "grid" | "single" | "canvas";
 };
 export type LocalWorkspace = {
   id: string;
   name: string;
   description: string;
   url: string;
+  routes?: { name: string; url: string }[];
+  defaultView?: "grid" | "single" | "canvas";
   cover?: string;
   genre?: string;
   createdAt?: string;
@@ -133,10 +136,19 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
       },
     },
   ];
-  for (const w of custom)
+  for (const w of custom) {
+    const customRoutes = Array.isArray(w.routes)
+      ? w.routes.filter(
+          (r) => r && typeof r.name === "string" && typeof r.url === "string" && validUrl(r.url),
+        )
+      : [];
+    const variants = customRoutes.length
+      ? customRoutes.map((r, i) => ({ id: "r" + (i + 1), name: r.name, url: r.url }))
+      : [{ id: "a", name: w.name, url: w.url }];
     items.push({
       id: w.id,
       custom: true,
+      defaultView: w.defaultView ?? (variants.length > 1 ? "canvas" : undefined),
       genre: normalizeGenre(w.genre),
       createdAt: w.createdAt,
       updatedAt: w.updatedAt,
@@ -144,8 +156,9 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
       description: w.description,
       cover: w.cover,
       href: "/?workspace=" + encodeURIComponent(w.id),
-      config: { ...config, project: w.name, variants: [{ id: "a", name: w.name, url: w.url }] },
+      config: { ...config, project: w.name, variants },
     });
+  }
   return items;
 }
 export function storageKeyFor(config: Config, selfReview: boolean, customId?: string) {

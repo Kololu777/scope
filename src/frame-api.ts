@@ -1,4 +1,4 @@
-import { capture, measure, pageView } from "./inspect";
+import { capture, measure, pageLinks, pageView, type PageLink } from "./inspect";
 import type { Point, Size, PageView, Measure } from "./model";
 export function localWindow(frame: HTMLIFrameElement): Window | null {
   try {
@@ -56,4 +56,8 @@ export function inspectAt(frame: HTMLIFrameElement, point: Point) {
 export function captureFrame(frame: HTMLIFrameElement, size: Size) {
   const win = localWindow(frame);
   return win ? capture(win, size) : remote<string>(frame, "capture");
+}
+export function readLinks(frame: HTMLIFrameElement): Promise<PageLink[]> {
+  const win = localWindow(frame);
+  return win ? Promise.resolve(pageLinks(win)) : remote<PageLink[]>(frame, "links");
 }

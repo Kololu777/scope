@@ -6,6 +6,7 @@ import { keyOptions, ShortcutSample } from "./ShortcutSamples";
 import { galleryDeleteOptions, GalleryDeleteSample } from "./GalleryDeleteSamples";
 import { galleryKanbanOptions, GalleryKanbanSample } from "./GalleryKanbanSamples";
 import { responsiveUiOptions, ResponsiveUiSample } from "./ResponsiveUiSamples";
+import { wireframeDemoRoutes, WireframeDemoPage } from "./WireframeDemoPages";
 import { App } from "./App";
 import { parseConfig } from "./model";
 import { rectangleOptions, RectangleReplay } from "./RectangleEditor";
@@ -60,10 +61,18 @@ async function openBoard() {
     root.render(<ResponsiveUiSample mode={responsiveSample.id} />);
     return;
   }
+  const wireframePage = wireframeDemoRoutes.find((r) => r.id === params.get("wireframe-page"));
+  if (wireframePage) {
+    document.title = wireframePage.name + " — Wireframe Demo";
+    root.render(<WireframeDemoPage page={wireframePage.id} />);
+    return;
+  }
   const ancestors = scopeAncestors(),
     depth = ancestors.length;
   const review = params.get("review");
-  const id = params.get("workspace") ?? review ?? "home";
+  const artifactParam = params.get("artifact")?.trim() ?? "";
+  const id =
+    params.get("workspace") ?? review ?? (artifactParam ? "artifact-" + artifactParam : "home");
   const pageId = params.has("workspaces") ? "workspaces" : id;
   document.documentElement.dataset.workspaceId = pageId;
   if (depth >= 3 || (depth >= 2 && pageId !== "workspaces" && ancestors.includes(pageId))) {
@@ -148,6 +157,102 @@ async function openBoard() {
     );
     return;
   }
+  if (review === "wireframe") {
+    document.title = "ワイヤーフレームデモ（/home · /work · /work/detail · /settings） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "アプリ画面フロー（ワイヤーフレームデモ）",
+            viewport: { width: 1280, height: 800 },
+            variants: wireframeDemoRoutes.map((r) => ({
+              id: r.id,
+              name: r.name,
+              url: r.url,
+            })),
+          }}
+          defaultView="canvas"
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "scope-wire") {
+    document.title = "Scope in Scope（ワイヤーフレーム） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "Scope in Scope（ワイヤーフレーム）",
+            viewport: { width: 1280, height: 800 },
+            variants: [
+              { id: "workspaces", name: "ワークスペース一覧", url: "/?workspaces" },
+              { id: "new", name: "新規作成", url: "/?workspaces&new=1" },
+              { id: "feedback", name: "全フィードバック", url: "/?workspaces&feedback=1" },
+              { id: "trash", name: "ゴミ箱", url: "/?workspaces&trash=1" },
+              { id: "board", name: "比較ボード (Tally)", url: "/" },
+            ],
+          }}
+          defaultView="canvas"
+          initialPositions={{
+            workspaces: { x: 1104, y: 0 },
+            board: { x: 0, y: 614 },
+            feedback: { x: 736, y: 614 },
+            new: { x: 1472, y: 614 },
+            trash: { x: 2208, y: 614 },
+          }}
+          selfReview={true}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "prompt-export-spec") {
+    document.title = "プロンプト出力の仕様 — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "プロンプト出力の仕様",
+            viewport: { width: 1280, height: 900 },
+            variants: [
+              {
+                id: "prompt-export-spec",
+                name: "プロンプト出力の仕様",
+                url: "/artifacts/prompt-export-spec/",
+              },
+            ],
+          }}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (artifactParam && /^[a-z0-9][a-z0-9_-]*$/i.test(artifactParam)) {
+    const title = params.get("title")?.trim() || artifactParam;
+    document.title = title + " — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: title,
+            viewport: { width: 1280, height: 900 },
+            variants: [
+              { id: artifactParam, name: title, url: "/artifacts/" + artifactParam + "/" },
+            ],
+          }}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
   const workspace = catalog(config).find((w) => w.id === id);
   if (!workspace) {
     root.render(<WorkspaceGallery config={config} reuseParent={depth >= 2} />);
@@ -156,6 +261,11 @@ async function openBoard() {
   document.title = workspace.name + " — Scope";
   const keys = keyOptions.find((o) => o.id === params.get("keys"));
   const trial = rectangleOptions.find((o) => o.id === params.get("rect"));
+  const requestedView = params.get("view");
+  const initialView =
+    requestedView === "grid" || requestedView === "single" || requestedView === "canvas"
+      ? requestedView
+      : workspace.defaultView;
   root.render(
     <ShortcutStyle.Provider value={keys?.id ?? null}>
       <App
@@ -163,6 +273,7 @@ async function openBoard() {
         config={workspace.config}
         selfReview={!!workspace.selfReview}
         customId={workspace.custom ? workspace.id : undefined}
+        defaultView={initialView}
         rectangleMode={trial?.id}
         trial={!!trial}
       />

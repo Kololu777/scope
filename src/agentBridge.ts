@@ -188,6 +188,105 @@ export function applyAgentUpdates(board: Board, updates: AgentStatusUpdate[]): B
   return result;
 }
 
+type AgentBroadcast =
+  | { type: "agents"; agents: ConnectedAgent[] }
+  | { type: "status"; update: AgentStatusUpdate };
+
+const AGENT_CHANNEL = "scope.agent.bridge.v1";
+
+export function subscribeAgentEvents({
+  boardKey,
+  onAgents,
+  onUpdates,
+}: {
+  boardKey?: string;
+  onAgents: (agents: ConnectedAgent[]) => void;
+  onUpdates: (updates: AgentStatusUpdate[]) => void;
+}) {
+  let active = true;
+  const query = boardKey ? "?boardKey=" + encodeURIComponent(boardKey) : "";
+  const embedded = typeof window !== "undefined" && window !== window.top;
+
+  fetch("/api/agent/status" + query, { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data: { agents?: ConnectedAgent[]; updates?: AgentStatusUpdate[] } | null) => {
+      if (!active || !data) return;
+      if (Array.isArray(data.agents)) onAgents(data.agents);
+      if (Array.isArray(data.updates) && data.updates.length) onUpdates(data.updates);
+    })
+    .catch(() => {});
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(AGENT_CHANNEL);
+      channel.onmessage = (event: MessageEvent<AgentBroadcast>) => {
+        if (!active || !event.data) return;
+        if (event.data.type === "agents" && Array.isArray(event.data.agents))
+          onAgents(event.data.agents);
+        else if (event.data.type === "status" && event.data.update) {
+          const u = event.data.update;
+          if (!boardKey || !u.boardKey || u.boardKey === boardKey) onUpdates([u]);
+        }
+      };
+    } catch {
+      channel = null;
+    }
+  }
+
+  // Embedded preview iframes share updates over BroadcastChannel so they never exhaust
+  // the browser's 6-connection-per-origin HTTP/1.1 limit with duplicate SSE streams.
+  let source: EventSource | null = null;
+  const closeSource = () => {
+    if (!source) return;
+    source.close();
+    source = null;
+  };
+  if (!embedded && typeof EventSource !== "undefined") {
+    source = new EventSource("/api/agent/events" + query);
+    source.addEventListener("agents", (event) => {
+      if (!active) return;
+      try {
+        const data = JSON.parse((event as MessageEvent<string>).data) as {
+          agents?: ConnectedAgent[];
+        };
+        if (Array.isArray(data.agents)) {
+          onAgents(data.agents);
+          channel?.postMessage({ type: "agents", agents: data.agents } satisfies AgentBroadcast);
+        }
+      } catch {
+        // Ignore malformed payloads.
+      }
+    });
+    source.addEventListener("status", (event) => {
+      if (!active) return;
+      try {
+        const data = JSON.parse((event as MessageEvent<string>).data) as {
+          update?: AgentStatusUpdate;
+        };
+        if (data.update) {
+          onUpdates([data.update]);
+          channel?.postMessage({ type: "status", update: data.update } satisfies AgentBroadcast);
+        }
+      } catch {
+        // Ignore malformed payloads.
+      }
+    });
+    window.addEventListener("pagehide", closeSource);
+    window.addEventListener("beforeunload", closeSource);
+  }
+
+  return () => {
+    active = false;
+    closeSource();
+    if (!embedded && typeof window !== "undefined") {
+      window.removeEventListener("pagehide", closeSource);
+      window.removeEventListener("beforeunload", closeSource);
+    }
+    channel?.close();
+  };
+}
+
 export function useAgentBridge(
   boardKey: string,
   onStatusUpdates: (updates: AgentStatusUpdate[]) => void,
@@ -202,56 +301,20 @@ export function useAgentBridge(
     autoBindingRef.current = null;
   }, [boardKey]);
 
-  useEffect(() => {
-    let active = true;
-    const query = "?boardKey=" + encodeURIComponent(boardKey);
-
-    fetch("/api/agent/status" + query, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { updates?: AgentStatusUpdate[] } | null) => {
-        if (active && Array.isArray(data?.updates) && data.updates.length)
-          onStatusUpdates(data.updates);
-      })
-      .catch(() => {});
-
-    if (typeof EventSource === "undefined")
-      return () => {
-        active = false;
-      };
-
-    const source = new EventSource("/api/agent/events" + query);
-    source.addEventListener("agents", (event) => {
-      if (!active) return;
-      try {
-        const data = JSON.parse((event as MessageEvent<string>).data) as {
-          agents?: ConnectedAgent[];
-        };
-        if (Array.isArray(data.agents)) setAgents(data.agents);
-      } catch {
-        // Ignore malformed payloads.
-      }
-    });
-    source.addEventListener("status", (event) => {
-      if (!active) return;
-      try {
-        const data = JSON.parse((event as MessageEvent<string>).data) as {
-          update?: AgentStatusUpdate;
-        };
-        if (data.update) onStatusUpdates([data.update]);
-      } catch {
-        // Ignore malformed payloads.
-      }
-    });
-
-    return () => {
-      active = false;
-      source.close();
-    };
-  }, [boardKey, onStatusUpdates]);
+  useEffect(
+    () =>
+      subscribeAgentEvents({
+        boardKey,
+        onAgents: setAgents,
+        onUpdates: onStatusUpdates,
+      }),
+    [boardKey, onStatusUpdates],
+  );
 
   const boundAgent = agents.find((a) => a.boundBoardKey === boardKey) ?? null;
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window !== window.top) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     const candidate = pickAutoBindAgent(
       agents,

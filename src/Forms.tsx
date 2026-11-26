@@ -2,8 +2,10 @@ import { useViewState } from "./WorkspaceView";
 import { useEffect, useMemo, useState } from "react";
 import {
   ClipboardCopy,
+  Compass,
   Download,
   Image as ImageIcon,
+  Layers2,
   LoaderCircle,
   Plug,
   Send,
@@ -15,6 +17,7 @@ import { Dialog } from "./Dialog";
 import { AnnotationButtons, NewlineHint, submitAnnotation } from "./AnnotationKeys";
 import { isOuterMark, colors, names, validUrl, statusOf, statusLabels } from "./model";
 import type { Board, Config, Mark, Variant, PageView } from "./model";
+import { parseBulkRoutes } from "./routes";
 import {
   makeImage,
   makePrompt,
@@ -98,90 +101,256 @@ export function MarkForm({
 }
 export function VariantForm({
   variant,
+  initialMode = "single",
+  defaultBaseUrl = "",
   onClose,
   onSave,
+  onSaveMany,
+  onDiscoverLinks,
   onRemove,
 }: {
   variant: Variant | null;
+  initialMode?: "single" | "bulk";
+  defaultBaseUrl?: string;
   onClose: () => void;
   onSave: (v: Variant) => void;
+  onSaveMany?: (variants: Variant[], openCanvas: boolean) => void;
+  onDiscoverLinks?: () => Promise<string[]> | string[];
   onRemove?: () => void;
 }) {
+  const [mode, setMode] = useState<"single" | "bulk">(variant ? "single" : initialMode);
   const [name, setName] = useViewState(
       "variant.name." + (variant?.id ?? "new"),
       variant?.name ?? "",
     ),
     [url, setUrl] = useViewState("variant.url." + (variant?.id ?? "new"), variant?.url ?? ""),
+    [baseUrl, setBaseUrl] = useState(defaultBaseUrl),
+    [bulkText, setBulkText] = useState(""),
+    [openCanvas, setOpenCanvas] = useState(true),
+    [discovering, setDiscovering] = useState(false),
+    [discoverMsg, setDiscoverMsg] = useState(""),
     [error, setError] = useState(""),
     [removing, setRemoving] = useState(false);
+  const parsed = useMemo(() => parseBulkRoutes(bulkText, baseUrl), [bulkText, baseUrl]);
+  const title = variant
+    ? "候補を編集"
+    : mode === "bulk"
+      ? "複数ルートを一括追加（ワイヤーフレーム）"
+      : "候補を追加";
   return (
-    <Dialog title={variant ? "候補を編集" : "候補を追加"} onClose={onClose}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!name.trim() || !url.trim() || !validUrl(url)) {
-            setError("候補名と HTTP(S) URL またはパスを入力してください。");
-            return;
-          }
-          onSave({ id: variant?.id ?? crypto.randomUUID(), name: name.trim(), url: url.trim() });
-        }}
-      >
-        <label>
-          候補名
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoFocus
-            required
-            placeholder="例：コンパクトなヘッダー"
-          />
-        </label>
-        <label>
-          プレビュー URL
-          <input
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            required
-            placeholder="http://localhost:3000/preview"
-          />
-        </label>
-        <p className="help">ページや単体コンポーネントのプレビュー URL を指定できます。</p>
-        <details>
-          <summary>別オリジンのアプリと接続する</summary>
-          <p>
-            レイアウト解析と画像出力を使うには、対象アプリの開発用 HTML に次のタグを追加し、Scope
-            からの埋め込みを許可してください。
-          </p>
-          <code>
-            {'<script defer src="' +
-              location.origin +
-              '/scope-bridge.js" data-scope-origin="' +
-              location.origin +
-              '"></script>'}
-          </code>
-        </details>
-        {variant && variant.url !== url && (
-          <p className="help">URL を変更すると、この候補の既存の注釈は取り除かれます。</p>
-        )}
-        {error && <p role="alert">{error}</p>}
-        {removing && <p role="alert">この候補と紐づく注釈をボードから削除します。</p>}
-        <div className="dialog-actions">
-          {onRemove && (
-            <button
-              className="danger"
-              type="button"
-              onClick={() => (removing ? onRemove() : setRemoving(true))}
-            >
-              <Trash2 size={16} />
-              {removing ? "削除を確定" : "削除"}
-            </button>
-          )}
-          <button className="btn" type="button" onClick={onClose}>
-            キャンセル
+    <Dialog title={title} onClose={onClose}>
+      {!variant && onSaveMany && (
+        <div className="bulk-mode-tabs" role="tablist" aria-label="追加方法">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "single"}
+            onClick={() => {
+              setMode("single");
+              setError("");
+            }}
+          >
+            1 件追加
           </button>
-          <button className="btn primary">{variant ? "保存" : "追加"}</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "bulk"}
+            onClick={() => {
+              setMode("bulk");
+              setError("");
+            }}
+          >
+            <Layers2 size={14} />
+            複数ルート一括
+          </button>
         </div>
-      </form>
+      )}
+      {mode === "bulk" && !variant && onSaveMany ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!parsed.items.length) {
+              setError("追加するルートや URL を 1 行以上入力してください。");
+              return;
+            }
+            if (parsed.invalid.length) {
+              setError("無効なルートがあります: " + parsed.invalid[0]);
+              return;
+            }
+            onSaveMany(
+              parsed.items.map((item) => ({
+                id: crypto.randomUUID(),
+                name: item.name,
+                url: item.url,
+              })),
+              openCanvas,
+            );
+          }}
+        >
+          <label>
+            ベース URL（任意）
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="http://localhost:3000"
+            />
+          </label>
+          <label>
+            ルート一覧（1 行に 1 つ）
+            <textarea
+              autoFocus
+              rows={6}
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+              placeholder={"/home\n/work\n/settings\n設定詳細 | /settings/profile"}
+            />
+          </label>
+          {onDiscoverLinks && (
+            <div className="bulk-discover-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={discovering}
+                onClick={async () => {
+                  setDiscovering(true);
+                  setDiscoverMsg("");
+                  try {
+                    const found = await onDiscoverLinks();
+                    if (!found.length) {
+                      setDiscoverMsg(
+                        "リンクを取得できませんでした（別オリジンの場合は scope-bridge.js を追加するか、パスを直接入力してください）。",
+                      );
+                      return;
+                    }
+                    const existing = new Set(
+                      bulkText
+                        .split(/\r?\n/)
+                        .map((l) => l.trim())
+                        .filter(Boolean),
+                    );
+                    const added = found.filter((p) => !existing.has(p));
+                    if (!added.length) {
+                      setDiscoverMsg("新しいリンクはすでに一覧に含まれています。");
+                      return;
+                    }
+                    setBulkText(
+                      (prev) => (prev.trim() ? prev.trim() + "\n" : "") + added.join("\n"),
+                    );
+                    setDiscoverMsg(`${added.length} 件のリンクを読み込みました。`);
+                  } finally {
+                    setDiscovering(false);
+                  }
+                }}
+              >
+                <Compass size={14} />
+                {discovering ? "リンクを取得中…" : "表示中ページからリンクを自動取得"}
+              </button>
+              {discoverMsg && <span className="help">{discoverMsg}</span>}
+            </div>
+          )}
+          <p className="help">
+            パス（<code>/home</code>）でもフル URL でも入力できます。
+            <code>画面名 | /path</code> で表示名も指定できます。
+          </p>
+          {parsed.items.length > 0 && (
+            <div className="bulk-route-preview">
+              <span>{parsed.items.length} 画面を一括追加:</span>
+              <div className="bulk-route-pills">
+                {parsed.items.map((r) => (
+                  <code className="bulk-route-pill" key={r.url}>
+                    {r.name}
+                  </code>
+                ))}
+              </div>
+            </div>
+          )}
+          <label className="bulk-checkbox">
+            <input
+              type="checkbox"
+              checked={openCanvas}
+              onChange={(e) => setOpenCanvas(e.target.checked)}
+            />
+            追加後に無限キャンバスで全画面を並べて表示
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div className="dialog-actions">
+            <button className="btn" type="button" onClick={onClose}>
+              キャンセル
+            </button>
+            <button className="btn primary" disabled={!parsed.items.length}>
+              {parsed.items.length ? `${parsed.items.length} 画面を追加` : "追加"}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name.trim() || !url.trim() || !validUrl(url)) {
+              setError("候補名と HTTP(S) URL またはパスを入力してください。");
+              return;
+            }
+            onSave({ id: variant?.id ?? crypto.randomUUID(), name: name.trim(), url: url.trim() });
+          }}
+        >
+          <label>
+            候補名
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              autoFocus
+              required
+              placeholder="例：コンパクトなヘッダー"
+            />
+          </label>
+          <label>
+            プレビュー URL
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required
+              placeholder="http://localhost:3000/preview"
+            />
+          </label>
+          <p className="help">ページや単体コンポーネントのプレビュー URL を指定できます。</p>
+          <details>
+            <summary>別オリジンのアプリと接続する</summary>
+            <p>
+              レイアウト解析と画像出力を使うには、対象アプリの開発用 HTML に次のタグを追加し、Scope
+              からの埋め込みを許可してください。
+            </p>
+            <code>
+              {'<script defer src="' +
+                location.origin +
+                '/scope-bridge.js" data-scope-origin="' +
+                location.origin +
+                '"></script>'}
+            </code>
+          </details>
+          {variant && variant.url !== url && (
+            <p className="help">URL を変更すると、この候補の既存の注釈は取り除かれます。</p>
+          )}
+          {error && <p role="alert">{error}</p>}
+          {removing && <p role="alert">この候補と紐づく注釈をボードから削除します。</p>}
+          <div className="dialog-actions">
+            {onRemove && (
+              <button
+                className="danger"
+                type="button"
+                onClick={() => (removing ? onRemove() : setRemoving(true))}
+              >
+                <Trash2 size={16} />
+                {removing ? "削除を確定" : "削除"}
+              </button>
+            )}
+            <button className="btn" type="button" onClick={onClose}>
+              キャンセル
+            </button>
+            <button className="btn primary">{variant ? "保存" : "追加"}</button>
+          </div>
+        </form>
+      )}
     </Dialog>
   );
 }
@@ -236,6 +405,7 @@ export function ExportForm({
     [error, setError] = useState(""),
     [msg, setMsg] = useState(""),
     [sending, setSending] = useState(false),
+    [manualOpen, setManualOpen] = useState(false),
     [attempt, setAttempt] = useState(0);
   const activeScope = scope === "responsive" && !canResponsive ? "all" : scope;
   const activeVariant = useMemo(
@@ -348,6 +518,7 @@ export function ExportForm({
       onSent(includedIds);
       setMsg(image ? "画像とプロンプトをコピーしました。" : "プロンプトをコピーしました。");
     } catch {
+      setManualOpen(true);
       setMsg("クリップボードを利用できません。本文を選択してコピーし、PNG を添付してください。");
     }
   }
@@ -549,7 +720,11 @@ export function ExportForm({
             ? "送信すると接続中の TUI が自動で動き出し、対応中・完了もカンバンに反映されます。"
             : "TUI を起動すると自動で接続されます。手動で渡す場合はそのままコピーして貼り付けてください。"}
         </p>
-        <details className="export-manual">
+        <details
+          className="export-manual"
+          open={manualOpen}
+          onToggle={(e) => setManualOpen(e.currentTarget.open)}
+        >
           <summary>
             {boundAgent
               ? "手動で渡す（コピー・PNG 保存・MCP ID）"
