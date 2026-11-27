@@ -204,3 +204,31 @@ test("failed clipboard copy leaves notes pending; manual handoff only advances t
     .dragTo(page.locator(".kanban-column.doing"));
   await expect(page.locator(".kanban-column.doing")).toContainText("候補の修正 1");
 });
+
+test("workspace gallery lists local artifacts discovered from /api/artifacts", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/api/artifacts",
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          artifacts: [
+            {
+              id: "artifact:demo-report",
+              slug: "demo-report",
+              name: "デモ解説レポート",
+              description: "/artifacts/demo-report/",
+              href: "/?artifact=demo-report&title=%E3%83%87%E3%83%A2%E8%A7%A3%E8%AA%AC%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88",
+              viewport: { width: 1280, height: 900 },
+              variants: [{ id: "demo-report", name: "デモ解説レポート", url: "/counter/" }],
+              updatedAt: "2026-11-27T06:00:00.000Z",
+            },
+          ],
+        }),
+      }),
+  );
+  await page.goto("/?workspaces");
+  await expect(page.getByRole("link", { name: "デモ解説レポート を開く" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "アーティファクト の新着" })).toBeVisible();
+});

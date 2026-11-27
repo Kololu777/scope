@@ -28,6 +28,7 @@ import {
   type ConnectedAgent,
 } from "./agentBridge";
 import {
+  artifactWorkspaces,
   catalog,
   normalizeGenre,
   readWorkspaces,
@@ -35,6 +36,7 @@ import {
   thumbnail,
   unclassified,
   updateWorkspaces,
+  type LocalArtifactSummary,
   type LocalWorkspace,
   type Workspace,
 } from "./workspaces";
@@ -356,6 +358,7 @@ export function WorkspaceGallery({
   const [selecting, setSelecting] = useState(false),
     [selected, setSelected] = useState<string[]>([]);
   const [local, setLocal] = useState(readWorkspaces),
+    [artifacts, setArtifacts] = useState<LocalArtifactSummary[]>([]),
     [editing, setEditing] = useState<string | null>(null);
   const [agents, setAgents] = useState<ConnectedAgent[]>([]),
     [agentUpdates, setAgentUpdates] = useState<AgentStatusUpdate[]>([]),
@@ -371,10 +374,24 @@ export function WorkspaceGallery({
     trash = params.get("trash") === "1",
     creating = params.get("new") === "1";
   useEffect(() => {
-    const update = () => setLocal(readWorkspaces());
+    let active = true;
+    const loadArtifacts = () => {
+      void fetch("/api/artifacts", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { artifacts?: LocalArtifactSummary[] } | null) => {
+          if (active && Array.isArray(data?.artifacts)) setArtifacts(data.artifacts);
+        })
+        .catch(() => {});
+    };
+    loadArtifacts();
+    const update = () => {
+      setLocal(readWorkspaces());
+      loadArtifacts();
+    };
     window.addEventListener("storage", update);
     window.addEventListener("pageshow", update);
     return () => {
+      active = false;
       window.removeEventListener("storage", update);
       window.removeEventListener("pageshow", update);
     };
@@ -404,7 +421,8 @@ export function WorkspaceGallery({
     return () => window.removeEventListener("keydown", onKey);
   }, [selecting]);
   void ackTick;
-  const allEntries = catalog(config, local)
+  const baseCatalog = catalog(config, local);
+  const allEntries = [...baseCatalog, ...artifactWorkspaces(config, artifacts, baseCatalog)]
     .map((w) => {
       const boardKey = storageKeyFor(w.config, !!w.selfReview, w.custom ? w.id : undefined);
       const rawBoard = loadBoard(boardKey, w.config);

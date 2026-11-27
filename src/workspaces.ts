@@ -168,6 +168,55 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
   }
   return items;
 }
+export type LocalArtifactSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  href: string;
+  viewport: Size;
+  variants: { id: string; name: string; url: string }[];
+  updatedAt?: string;
+};
+
+export function artifactWorkspaces(
+  config: Config,
+  artifacts: LocalArtifactSummary[],
+  existing: Workspace[],
+): Workspace[] {
+  const seenHrefs = new Set(existing.map((w) => w.href));
+  const seenSingleUrls = new Set(
+    existing
+      .filter((w) => w.config.variants.length === 1)
+      .map((w) => new URL(w.config.variants[0].url, location.href).href),
+  );
+  const out: Workspace[] = [];
+  for (const a of artifacts) {
+    if (!a?.id || !a.href || !Array.isArray(a.variants) || !a.variants.length) continue;
+    if (seenHrefs.has(a.href)) continue;
+    const singleUrl =
+      a.variants.length === 1 ? new URL(a.variants[0].url, location.href).href : null;
+    if (singleUrl && seenSingleUrls.has(singleUrl)) continue;
+    seenHrefs.add(a.href);
+    out.push({
+      id: a.id,
+      genre: "アーティファクト",
+      name: a.name,
+      description: a.description,
+      href: a.href,
+      updatedAt: a.updatedAt,
+      defaultView: a.variants.length > 1 ? "canvas" : "single",
+      config: {
+        ...config,
+        project: a.name,
+        viewport: a.viewport ?? config.viewport,
+        variants: a.variants,
+      },
+    });
+  }
+  return out;
+}
+
 export function storageKeyFor(config: Config, selfReview: boolean, customId?: string) {
   return customId
     ? "scope.workspace.board.v1." + customId

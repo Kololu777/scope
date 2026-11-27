@@ -2,9 +2,10 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { build } from "esbuild";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { createAgentBridge } from "./scripts/agent-bridge.mjs";
+import { listLocalArtifacts } from "./scripts/local-artifacts.mjs";
 function clientBridge(): Plugin {
   const bundle = async () =>
     (
@@ -52,9 +53,51 @@ function localArtifacts(): Plugin {
   return {
     name: "scope-local-artifacts",
     configureServer(server) {
+      server.middlewares.use("/api/artifacts", async (req, res, next) => {
+        if (req.method !== "GET") return next();
+        try {
+          const isTestPort =
+            server.config.server.port === 5175 ||
+            Number(process.env.PORT || 0) === 5175 ||
+            String(req.headers.host || "").endsWith(":5175");
+          const artifacts = isTestPort ? [] : await listLocalArtifacts(root);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          res.end(JSON.stringify({ artifacts }));
+        } catch (e) {
+          next(e);
+        }
+      });
       server.middlewares.use("/artifacts", async (req, res, next) => {
         try {
-          const path = decodeURIComponent(new URL(req.url ?? "/", "http://127.0.0.1").pathname);
+          const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+          const path = decodeURIComponent(parsed.pathname);
+          const boardMatch = /^\/([^/]+)(?:\/(?:index\.html)?)?$/.exec(path);
+          if (boardMatch) {
+            const name = boardMatch[1];
+            const dir = join(root, name);
+            const cfgFile = join(dir, "scope.config.json");
+            const cfgStat = dir.startsWith(root + sep) && (await stat(cfgFile).catch(() => null));
+            if (cfgStat && cfgStat.isFile()) {
+              const html = await readFile(join(dir, "index.html"), "utf8").catch(() => null);
+              if (html === null || html.includes("data-scope-app")) {
+                const target = new URL("/", "http://127.0.0.1");
+                target.searchParams.set(
+                  "config",
+                  `/artifacts/${encodeURIComponent(name)}/scope.config.json`,
+                );
+                for (const [k, v] of parsed.searchParams) {
+                  if (k !== "config") target.searchParams.set(k, v);
+                }
+                res.statusCode = 302;
+                res.setHeader("Cache-Control", "no-cache");
+                res.setHeader("Location", target.pathname + target.search);
+                res.end();
+                return;
+              }
+            }
+          }
           const file = join(root, path.endsWith("/") ? path + "index.html" : path);
           const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
           if (!found || !found.isFile()) {

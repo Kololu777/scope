@@ -92,9 +92,20 @@ async function openBoard() {
   const ancestors = scopeAncestors(),
     depth = ancestors.length;
   const review = params.get("review");
+  const configParam = params.get("config")?.trim() ?? "";
   const artifactParam = params.get("artifact")?.trim() ?? "";
   const id =
-    params.get("workspace") ?? review ?? (artifactParam ? "artifact-" + artifactParam : "home");
+    params.get("workspace") ??
+    review ??
+    (configParam
+      ? "config-" +
+        (configParam
+          .split("/")
+          .filter((part) => part && part !== "scope.config.json")
+          .pop() ?? "custom")
+      : artifactParam
+        ? "artifact-" + artifactParam
+        : "home");
   const pageId = params.has("workspaces") ? "workspaces" : id;
   document.documentElement.dataset.workspaceId = pageId;
   if (depth >= 3 || (depth >= 2 && pageId !== "workspaces" && ancestors.includes(pageId))) {
@@ -107,11 +118,41 @@ async function openBoard() {
     return;
   }
 
-  const res = await fetch("/scope.config.json", { cache: "no-cache" });
+  let configUrl = "/scope.config.json";
+  let externalConfig = false;
+  if (configParam) {
+    const resolved = new URL(configParam, location.href);
+    if (resolved.origin !== location.origin || !resolved.pathname.endsWith(".json")) {
+      throw new Error("config には同一オリジンの JSON パスを指定してください。");
+    }
+    configUrl = resolved.pathname + resolved.search;
+    externalConfig = true;
+  }
+
+  const res = await fetch(configUrl, { cache: "no-cache" });
   const missing =
-    res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html"));
-  if (!res.ok && !missing) throw new Error("scope.config.json を読み込めませんでした。");
+    !externalConfig &&
+    (res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html")));
+  if (!res.ok && !missing) throw new Error(`${configUrl} を読み込めませんでした。`);
   const config = parseConfig(missing ? {} : await res.json());
+
+  if (externalConfig) {
+    const { App } = await import("./App");
+    document.title = config.project + " — Scope";
+    const requestedView = params.get("view");
+    const initialView =
+      requestedView === "single" || requestedView === "canvas"
+        ? requestedView
+        : requestedView === "grid"
+          ? "canvas"
+          : undefined;
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App config={config} selfReview={false} defaultView={initialView} />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
 
   if (params.has("workspaces")) {
     const { WorkspaceGallery } = await import("./WorkspaceGallery");

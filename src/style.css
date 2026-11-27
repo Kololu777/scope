@@ -5164,3 +5164,45 @@ dialog .feedback-view {
   font-size: 11.5px;
   box-shadow: 0 4px 14px #1f193033;
 }
+
+/* Current-tab direct screenshot fallback */
+html.scope-tab-capturing dialog[open],
+html.scope-tab-capturing dialog[open]::backdrop,
+html.scope-tab-capturing .overlay,
+html.scope-tab-capturing .canvas-marks,
+html.scope-tab-capturing .outer-ink {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  backdrop-filter: none !important;
+  background: transparent !important;
+}
+.export-preview-wrap {
+  position: relative;
+}
+.export-retake-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  background: #ffffffeb;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 2px 8px #221a381f;
+}
+.export-capture-fallback {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  text-align: center;
+  padding: 6px 10px;
+}
+.export-capture-fallback p {
+  margin: 0;
+}
+.export-capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}

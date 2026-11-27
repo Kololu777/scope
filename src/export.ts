@@ -1,6 +1,6 @@
 import { canvasLayout, cardWidth, canvasToOverlay } from "./canvas-layout";
 import { capture, pageView } from "./inspect";
-import { captureFrame, readView } from "./frame-api";
+import { captureFrame, localWindow, readView } from "./frame-api";
 import { isOuterMark, letter, names, visibleMark, statusOf, statusLabels } from "./model";
 import type { Board, Config, Mark, PageView, Size, Variant } from "./model";
 import { sameSize, type ResponsiveDevice } from "./responsive";
@@ -293,6 +293,23 @@ function drawMark(ctx: CanvasRenderingContext2D, mark: Mark, w: number, h: numbe
   ctx.textAlign = "start";
   ctx.textBaseline = "alphabetic";
 }
+async function quickReadView(
+  frame: HTMLIFrameElement | undefined,
+  fallbackUrl: string,
+): Promise<PageView> {
+  const fallback: PageView = {
+    href: new URL(fallbackUrl, location.href).href,
+    scroll: { x: 0, y: 0 },
+  };
+  if (!frame) return fallback;
+  const win = localWindow(frame);
+  if (win) return pageView(win);
+  return Promise.race([
+    readView(frame).catch(() => fallback),
+    new Promise<PageView>((resolve) => window.setTimeout(() => resolve(fallback), 150)),
+  ]);
+}
+
 export async function makeImage(
   board: Board,
   variants: Variant[],
@@ -300,6 +317,7 @@ export async function makeImage(
   frames: Map<string, HTMLIFrameElement>,
   includeOuter = false,
   includeCanvas = false,
+  capturedOverrides?: Map<string, string>,
 ) {
   const surfaces: (Variant | null | "canvas")[] = [...variants];
   if (includeOuter) surfaces.push(null);
@@ -379,13 +397,19 @@ export async function makeImage(
     const name = v ? v.name : "外側の Scope";
     const label = v ? letter(board.variants.indexOf(v)) + " · " + name : name;
     if (v) {
+      const override = capturedOverrides?.get(v.id);
       const frame = frames.get(v.id);
-      if (!frame) throw new Error(name + " の読み込みを待ってから再度お試しください。");
-      try {
-        view = await readView(frame);
-        source = await captureFrame(frame, size);
-      } catch (e) {
-        throw new Error(name + " — " + (e instanceof Error ? e.message : String(e)));
+      if (override) {
+        source = override;
+        view = await quickReadView(frame, v.url);
+      } else {
+        if (!frame) throw new Error(name + " の読み込みを待ってから再度お試しください。");
+        try {
+          view = await readView(frame);
+          source = await captureFrame(frame, size);
+        } catch (e) {
+          throw new Error(name + " — " + (e instanceof Error ? e.message : String(e)));
+        }
       }
       views[v.id] = view;
     } else {
@@ -531,20 +555,27 @@ export async function makeResponsiveImage(
   devices: ResponsiveDevice[],
   frames: Map<string, HTMLIFrameElement>,
   fallbackViewport: Size,
+  capturedOverrides?: Map<string, string>,
 ) {
   const gap = 18,
     header = 52;
   const views: Record<string, PageView> = {};
   const captured: { device: ResponsiveDevice; image: HTMLImageElement; view: PageView }[] = [];
   for (const device of devices) {
+    const override = capturedOverrides?.get(device.id);
     const frame = frames.get(device.id);
-    if (!frame) throw new Error(device.label + " の読み込みを待ってから再度お試しください。");
     let source: string, view: PageView;
-    try {
-      view = await readView(frame);
-      source = await captureFrame(frame, device.size);
-    } catch (e) {
-      throw new Error(device.label + " — " + (e instanceof Error ? e.message : String(e)));
+    if (override) {
+      source = override;
+      view = await quickReadView(frame, variant.url);
+    } else {
+      if (!frame) throw new Error(device.label + " の読み込みを待ってから再度お試しください。");
+      try {
+        view = await readView(frame);
+        source = await captureFrame(frame, device.size);
+      } catch (e) {
+        throw new Error(device.label + " — " + (e instanceof Error ? e.message : String(e)));
+      }
     }
     views[device.id] = view;
     const image = new Image();

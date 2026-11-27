@@ -700,3 +700,78 @@ test("infinite canvas pans, zooms, moves a live candidate, and draws in its orig
   await page.getByRole("button", { name: "全体表示" }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
+
+test("?config= loads a same-origin board config in the live Scope UI", async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === "/artifacts/sample-board/scope.config.json",
+    (r) =>
+      r.fulfill({
+        json: {
+          project: "Sample Artifact Board",
+          viewport: { width: 1280, height: 800 },
+          variants: [
+            { id: "v1", name: "First", url: "/counter/" },
+            { id: "v2", name: "Second", url: "/counter/" },
+          ],
+        },
+      }),
+  );
+  await page.goto("/?config=/artifacts/sample-board/scope.config.json");
+  await expect(page.locator(".breadcrumb strong")).toHaveText("Sample Artifact Board");
+  await expect(page.locator(".candidate")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "無限キャンバス", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("cross-origin page without scope-bridge.js can be captured via current-tab screenshot fallback", async ({
+  page,
+  request,
+}) => {
+  const server = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(`<body style="background:#1b4d3e;color:#fff;font-size:48px">BIM Map</body>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    const config = await (await request.get("/scope.config.json")).json();
+    await page.route("**/scope.config.json", (r) =>
+      r.fulfill({
+        json: {
+          ...config,
+          project: "BIM Map Review",
+          variants: [{ id: "bim", name: "Claude · BIMを地図に", url }],
+        },
+      }),
+    );
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          getDisplayMedia: async () => {
+            const c = document.createElement("canvas");
+            c.width = window.innerWidth;
+            c.height = window.innerHeight;
+            const ctx = c.getContext("2d")!;
+            ctx.fillStyle = "#1b4d3e";
+            ctx.fillRect(0, 0, c.width, c.height);
+            return c.captureStream(10);
+          },
+        },
+      });
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "プロンプト出力", exact: true }).click();
+    await expect(page.getByRole("button", { name: "このタブから直接スクショを撮る" })).toBeVisible({
+      timeout: 20000,
+    });
+    await page.getByRole("button", { name: "このタブから直接スクショを撮る" }).click();
+    await expect(page.locator("img.export-preview")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("html")).not.toHaveClass(/scope-tab-capturing/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

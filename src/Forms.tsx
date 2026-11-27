@@ -1,6 +1,7 @@
 import { useViewState } from "./WorkspaceView";
 import { useEffect, useMemo, useState } from "react";
 import {
+  Camera,
   ClipboardCopy,
   Compass,
   Download,
@@ -27,6 +28,7 @@ import {
 } from "./export";
 import { sameSize, type ResponsiveDevice } from "./responsive";
 import { blobToBase64, folderName, sendAgentExport, type ConnectedAgent } from "./agentBridge";
+import { captureFramesFromTab } from "./tabCapture";
 
 export function VariantForm({
   variant,
@@ -334,6 +336,8 @@ export function ExportForm({
     [error, setError] = useState(""),
     [msg, setMsg] = useState(""),
     [sending, setSending] = useState(false),
+    [capturing, setCapturing] = useState(false),
+    [tabOverrides, setTabOverrides] = useState<Map<string, string> | undefined>(undefined),
     [manualOpen, setManualOpen] = useState(false),
     [attempt, setAttempt] = useState(0);
   const activeScope = scope === "responsive" && !canResponsive ? "all" : scope;
@@ -395,6 +399,7 @@ export function ExportForm({
             devices,
             responsiveFrames,
             config.viewport,
+            tabOverrides,
           ).then((r) => ({
             blob: r.blob,
             views: r.views,
@@ -402,7 +407,15 @@ export function ExportForm({
             agentImages: r.agentImages,
             crops: r.crops,
           }))
-        : makeImage(board, variants, config.viewport, frames, includeOuter, includeCanvas);
+        : makeImage(
+            board,
+            variants,
+            config.viewport,
+            frames,
+            includeOuter,
+            includeCanvas,
+            tabOverrides,
+          );
     task
       .then((result) => {
         if (cancelled) return;
@@ -433,7 +446,34 @@ export function ExportForm({
     attempt,
     includeOuter,
     includeCanvas,
+    tabOverrides,
   ]);
+  async function captureFromTab() {
+    if (capturing) return;
+    setCapturing(true);
+    setError("");
+    setMsg("");
+    try {
+      const targetFrames = new Map<string, HTMLIFrameElement>();
+      if (activeScope === "responsive" && responsiveFrames) {
+        for (const d of devices) {
+          const el = responsiveFrames.get(d.id);
+          if (el) targetFrames.set(d.id, el);
+        }
+      } else {
+        for (const v of variants) {
+          const el = frames.get(v.id);
+          if (el) targetFrames.set(v.id, el);
+        }
+      }
+      const captured = await captureFramesFromTab(targetFrames);
+      setTabOverrides(captured);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "画面キャプチャに失敗しました。");
+    } finally {
+      setCapturing(false);
+    }
+  }
   async function copy(image: boolean) {
     try {
       if (image && blob)
@@ -490,6 +530,8 @@ export function ExportForm({
     }
   }
   const canSend = !sending && (!!blob || !!error);
+  const canTabCapture =
+    activeScope === "responsive" ? Boolean(responsiveFrames?.size) : variants.length > 0;
   const agentName = boundAgent ? boundAgent.label || boundAgent.name : "";
   return (
     <Dialog title="プロンプト出力" wide onClose={onClose}>
@@ -525,16 +567,53 @@ export function ExportForm({
           </label>
         </div>
         {url ? (
-          <img className="export-preview" src={url} alt="注釈を含む比較画像" />
+          <div className="export-preview-wrap">
+            <img className="export-preview" src={url} alt="注釈を含む比較画像" />
+            {canTabCapture && (
+              <button
+                type="button"
+                className="btn export-retake-btn"
+                disabled={capturing}
+                title="WebGL・地図・別オリジン画面をブラウザの表示そのまま撮影し直す"
+                onClick={() => void captureFromTab()}
+              >
+                <Camera size={14} />
+                {capturing ? "撮影中…" : "このタブから撮り直す"}
+              </button>
+            )}
+          </div>
         ) : (
           <div className="export-loading">
             {error ? (
-              <p role="alert">
-                {error}{" "}
-                <button className="link" onClick={() => setAttempt((n) => n + 1)}>
-                  再試行
-                </button>
-              </p>
+              <div className="export-capture-fallback">
+                <p role="alert">{error}</p>
+                <div className="export-capture-actions">
+                  {canTabCapture && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={capturing}
+                      onClick={() => void captureFromTab()}
+                    >
+                      <Camera size={15} />
+                      {capturing ? "撮影中…" : "このタブから直接スクショを撮る"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setTabOverrides(undefined);
+                      setAttempt((n) => n + 1);
+                    }}
+                  >
+                    再試行
+                  </button>
+                </div>
+                <span className="help">
+                  別オリジンや WebGL / 地図画面も、今見えている状態のまま撮影できます。
+                </span>
+              </div>
             ) : (
               <>
                 <LoaderCircle className="spin" />
