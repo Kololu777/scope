@@ -1,70 +1,116 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Pencil } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent, CSSProperties } from "react";
-import type { Mark, Point, Tool, PageView, Size, Measure } from "./model";
-import { visibleMark } from "./model";
+import type { Mark, Point, Shape, Tool, PageView, Size, Measure } from "./model";
+import { partLabel, visibleMark } from "./model";
 
+function ShapeView({
+  mark,
+  shape,
+  part,
+  active,
+}: {
+  mark: Mark;
+  shape: Shape;
+  part: number;
+  active: boolean;
+}) {
+  const { start: a, end: b, kind } = shape;
+  if (kind === "arrow") {
+    const head = "head-" + mark.id + (part ? "-" + part : "");
+    return (
+      <svg className="arrow-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+        <defs>
+          <marker
+            id={head}
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="5"
+            markerHeight="5"
+            orient="auto-start-reverse"
+          >
+            <path d="M0 0L10 5L0 10Z" fill={mark.color} />
+          </marker>
+        </defs>
+        <line
+          x1={a.x * 1000}
+          y1={a.y * 1000}
+          x2={b.x * 1000}
+          y2={b.y * 1000}
+          stroke={mark.color}
+          strokeWidth="2"
+          vectorEffect="non-scaling-stroke"
+          markerEnd={"url(#" + head + ")"}
+          data-hit={mark.id}
+          data-part={part}
+        />
+      </svg>
+    );
+  }
+  return (
+    <div
+      className={"shape " + kind}
+      style={
+        {
+          "--ink": mark.color,
+          left: Math.min(a.x, b.x) * 100 + "%",
+          top: Math.min(a.y, b.y) * 100 + "%",
+          width: Math.abs(a.x - b.x) * 100 + "%",
+          height: Math.abs(a.y - b.y) * 100 + "%",
+        } as CSSProperties
+      }
+      data-hit={mark.id}
+      data-part={part}
+    >
+      {mark.variant === null &&
+        ["top", "right", "bottom", "left"].map((edge) => (
+          <span key={edge} className={"outer-edge " + edge} />
+        ))}
+      {active && ["nw", "ne", "sw", "se"].map((corner) => <i key={corner} data-handle={corner} />)}
+    </div>
+  );
+}
 export function Graphic({ mark, active = false }: { mark: Mark; active?: boolean }) {
   const { start: a, end: b, color, kind, num, body } = mark;
   const l = Math.min(a.x, b.x),
-    t = Math.min(a.y, b.y),
-    w = Math.abs(a.x - b.x),
-    h = Math.abs(a.y - b.y);
-  const style = {
-    "--ink": color,
-    left: l * 100 + "%",
-    top: t * 100 + "%",
-    width: w * 100 + "%",
-    height: h * 100 + "%",
-  } as CSSProperties;
+    t = Math.min(a.y, b.y);
   const pointStyle = {
     left: a.x * 100 + "%",
     top: a.y * 100 + "%",
     "--ink": color,
   } as CSSProperties;
+  const boxed = kind === "rectangle" || kind === "ellipse";
   return (
     <div className={"graphic " + (active ? "active" : "")} aria-hidden="true">
-      {(kind === "rectangle" || kind === "ellipse") && (
-        <div className={"shape " + kind} style={style} data-hit={mark.id}>
-          {mark.variant === null &&
-            ["top", "right", "bottom", "left"].map((edge) => (
-              <span key={edge} className={"outer-edge " + edge} />
-            ))}
-          {active &&
-            ["nw", "ne", "sw", "se"].map((corner) => <i key={corner} data-handle={corner} />)}
-        </div>
+      {(boxed || kind === "arrow") && (
+        <ShapeView mark={mark} shape={{ kind, start: a, end: b }} part={0} active={active} />
       )}
-      {kind === "arrow" && (
-        <svg className="arrow-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none">
-          <defs>
-            <marker
-              id={"head-" + mark.id}
-              viewBox="0 0 10 10"
-              refX="9"
-              refY="5"
-              markerWidth="5"
-              markerHeight="5"
-              orient="auto-start-reverse"
+      {mark.extra?.map((shape, i) => {
+        const box = shape.kind !== "arrow";
+        return (
+          <Fragment key={i}>
+            <ShapeView mark={mark} shape={shape} part={i + 1} active={active} />
+            <span
+              className="mark-pin part-pin"
+              style={
+                {
+                  "--ink": color,
+                  left: (box ? Math.min(shape.start.x, shape.end.x) : shape.start.x) * 100 + "%",
+                  top: (box ? Math.min(shape.start.y, shape.end.y) : shape.start.y) * 100 + "%",
+                } as CSSProperties
+              }
+              data-hit={mark.id}
+              data-part={i + 1}
             >
-              <path d="M0 0L10 5L0 10Z" fill={color} />
-            </marker>
-          </defs>
-          <line
-            x1={a.x * 1000}
-            y1={a.y * 1000}
-            x2={b.x * 1000}
-            y2={b.y * 1000}
-            stroke={color}
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-            markerEnd={"url(#head-" + mark.id + ")"}
-            data-hit={mark.id}
-          />
-        </svg>
-      )}
+              {partLabel(num, i + 1)}
+            </span>
+          </Fragment>
+        );
+      })}
       {kind === "text" && (
-        <span className="canvas-text" style={pointStyle} data-hit={mark.id}>
+        <span className="canvas-text" style={pointStyle} data-hit={mark.id} data-part={0}>
           {body || "テキスト"}
         </span>
       )}
@@ -72,8 +118,8 @@ export function Graphic({ mark, active = false }: { mark: Mark; active?: boolean
         className={"mark-pin " + (kind === "comment" ? "comment-pin" : "")}
         style={{
           ...pointStyle,
-          left: (kind === "rectangle" || kind === "ellipse" ? l : a.x) * 100 + "%",
-          top: (kind === "rectangle" || kind === "ellipse" ? t : a.y) * 100 + "%",
+          left: (boxed ? l : a.x) * 100 + "%",
+          top: (boxed ? t : a.y) * 100 + "%",
         }}
         data-hit={mark.id}
       >
@@ -99,23 +145,29 @@ type Props = {
   onDisarm: () => void;
   onInspect: (p: Point) => void;
   onCreate: (kind: Exclude<Tool, "select">, a: Point, b: Point) => void;
-  onGeometry: (id: string, start: Point, end: Point) => void;
+  onGeometry: (id: string, start: Point, end: Point, extra?: Shape[]) => void;
   onEditMark: (mark: Mark) => void;
 };
 
-function transformMark(mark: Mark, dx: number, dy: number, corner?: string) {
+type Part = number | "all";
+function moveSpan<T extends { start: Point; end: Point }>(
+  span: T,
+  dx: number,
+  dy: number,
+  corner?: string,
+): T {
   if (!corner)
     return {
-      ...mark,
-      start: { x: mark.start.x + dx, y: mark.start.y + dy },
-      end: { x: mark.end.x + dx, y: mark.end.y + dy },
+      ...span,
+      start: { x: span.start.x + dx, y: span.start.y + dy },
+      end: { x: span.end.x + dx, y: span.end.y + dy },
     };
-  const left = Math.min(mark.start.x, mark.end.x),
-    right = Math.max(mark.start.x, mark.end.x);
-  const top = Math.min(mark.start.y, mark.end.y),
-    bottom = Math.max(mark.start.y, mark.end.y);
+  const left = Math.min(span.start.x, span.end.x),
+    right = Math.max(span.start.x, span.end.x);
+  const top = Math.min(span.start.y, span.end.y),
+    bottom = Math.max(span.start.y, span.end.y);
   return {
-    ...mark,
+    ...span,
     start: {
       x: left + (corner.endsWith("w") ? dx : 0),
       y: top + (corner.startsWith("n") ? dy : 0),
@@ -126,12 +178,21 @@ function transformMark(mark: Mark, dx: number, dy: number, corner?: string) {
     },
   };
 }
+// A figure moves or resizes alone. The number pin carries the whole annotation.
+function transformMark(mark: Mark, dx: number, dy: number, corner?: string, part: Part = "all") {
+  const touched = (i: number) => part === "all" || part === i;
+  return {
+    ...(touched(0) ? moveSpan(mark, dx, dy, corner) : mark),
+    extra: mark.extra?.map((s, i) => (touched(i + 1) ? moveSpan(s, dx, dy, corner) : s)),
+  };
+}
 export function Overlay(p: Props) {
   const [draft, setDraft] = useState<Mark | null>(null);
   const gesture = useRef<{
     start: Point;
     mark?: Mark;
     corner?: string;
+    part: Part;
     pin: boolean;
     wasSelected: boolean;
     id: number;
@@ -154,10 +215,13 @@ export function Overlay(p: Props) {
       p.onSelect(mark?.id ?? null);
       if (!mark) return;
     }
+    const partAttr = (e.target as Element).closest("[data-part]")?.getAttribute("data-part");
     gesture.current = {
       start: a,
       mark,
-      pin: (e.target as Element).classList.contains("mark-pin"),
+      // A single-figure mark keeps moving as one piece from any of its handles.
+      part: mark?.extra?.length && partAttr != null ? Number(partAttr) : "all",
+      pin: (e.target as Element).matches(".mark-pin:not(.part-pin)"),
       wasSelected: !!mark && mark.id === p.selected,
       corner: (e.target as Element).getAttribute("data-handle") ?? undefined,
       id: e.pointerId,
@@ -171,7 +235,7 @@ export function Overlay(p: Props) {
     if (g.mark) {
       const m = visibleMark(g.mark, p.view, p.size);
       if (!m) return;
-      setDraft(transformMark(m, b.x - g.start.x, b.y - g.start.y, g.corner));
+      setDraft(transformMark(m, b.x - g.start.x, b.y - g.start.y, g.corner, g.part));
     } else if (p.tool !== "select")
       setDraft({
         id: "draft",
@@ -200,8 +264,9 @@ export function Overlay(p: Props) {
           (dx * p.size.width) / recorded.width,
           (dy * p.size.height) / recorded.height,
           g.corner,
+          g.part,
         );
-        p.onGeometry(next.id, next.start, next.end);
+        p.onGeometry(next.id, next.start, next.end, next.extra);
       } else if ((g.mark.kind === "rectangle" || g.mark.kind === "ellipse") && g.pin)
         p.onEditMark(g.mark);
       else if (g.wasSelected && !g.corner) p.onSelect(null);

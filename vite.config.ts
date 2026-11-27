@@ -47,6 +47,7 @@ function localArtifacts(): Plugin {
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".jpg": "image/jpeg",
+    ".gif": "image/gif",
     ".webp": "image/webp",
     ".woff2": "font/woff2",
   };

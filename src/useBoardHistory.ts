@@ -13,6 +13,48 @@ import { connectScopeSocket, postBoardOpHttp, type ScopeSocketHandle } from "./s
 type InFlightOp = { opId: string; op: BoardOp };
 type UndoEntry = { undoOp: BoardOp; redoOp: BoardOp };
 
+const MAX_UNDO_HISTORY = 30;
+const historyStorageKey = (key: string) => "scope.history.v1." + key;
+
+function loadHistoryStacks(key: string): { undo: UndoEntry[]; redo: UndoEntry[] } {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(historyStorageKey(key)) ?? "null");
+    const valid = (list: unknown): UndoEntry[] =>
+      Array.isArray(list)
+        ? list
+            .filter(
+              (item): item is UndoEntry =>
+                !!item &&
+                typeof item === "object" &&
+                typeof (item as UndoEntry).undoOp?.type === "string" &&
+                typeof (item as UndoEntry).redoOp?.type === "string",
+            )
+            .slice(-MAX_UNDO_HISTORY)
+        : [];
+    return { undo: valid(raw?.undo), redo: valid(raw?.redo) };
+  } catch {
+    return { undo: [], redo: [] };
+  }
+}
+
+function saveHistoryStacks(key: string, undo: UndoEntry[], redo: UndoEntry[]) {
+  try {
+    sessionStorage.setItem(
+      historyStorageKey(key),
+      JSON.stringify({
+        undo: undo.slice(-MAX_UNDO_HISTORY),
+        redo: redo.slice(0, MAX_UNDO_HISTORY),
+      }),
+    );
+  } catch {
+    /* Ignore sessionStorage quota or privacy errors. */
+  }
+}
+
+function layoutSignature(board: Board): string {
+  return JSON.stringify(board.canvasPositions ?? null);
+}
+
 function mirrorBoardCache(key: string, board: Board) {
   try {
     localStorage.setItem(key, JSON.stringify(board));
@@ -24,19 +66,22 @@ function mirrorBoardCache(key: string, board: Board) {
 
 export function useBoardHistory(key: string, config: Config) {
   const [initial] = useState<Board>(() => loadBoard(key, config));
+  const [initialStacks] = useState(() => loadHistoryStacks(key));
   const [current, setCurrent] = useState<Board>(initial);
   const [saved, setSaved] = useState(true);
   const [agents, setAgents] = useState<ConnectedAgent[]>([]);
   const [agentError, setAgentError] = useState("");
   const [agentUpdates, setAgentUpdates] = useState<AgentStatusUpdate[]>([]);
-  const [undoCount, setUndoCount] = useState(0);
-  const [redoCount, setRedoCount] = useState(0);
+  const [undoCount, setUndoCount] = useState(initialStacks.undo.length);
+  const [redoCount, setRedoCount] = useState(initialStacks.redo.length);
 
   const serverBoardRef = useRef<Board>(initial);
   const serverRevRef = useRef<number>(-1);
   const inFlightRef = useRef<InFlightOp[]>([]);
-  const undoStackRef = useRef<UndoEntry[]>([]);
-  const redoStackRef = useRef<UndoEntry[]>([]);
+  const undoStackRef = useRef<UndoEntry[]>(initialStacks.undo);
+  const redoStackRef = useRef<UndoEntry[]>(initialStacks.redo);
+  const layoutSigRef = useRef<string>(layoutSignature(initial));
+  const layoutEpochRef = useRef<number>(0);
   const socketRef = useRef<ScopeSocketHandle | null>(null);
   const agentsRef = useRef<ConnectedAgent[]>([]);
   agentsRef.current = agents;
@@ -46,6 +91,11 @@ export function useBoardHistory(key: string, config: Config) {
       let head = serverBoardRef.current;
       for (const item of inFlightRef.current) {
         head = applyBoardOp(head, item.op);
+      }
+      const nextSig = layoutSignature(head);
+      if (nextSig !== layoutSigRef.current) {
+        layoutSigRef.current = nextSig;
+        layoutEpochRef.current += 1;
       }
       if (persistCache) setSaved(mirrorBoardCache(key, head));
       setCurrent(head);
@@ -136,35 +186,43 @@ export function useBoardHistory(key: string, config: Config) {
   const dispatch = useCallback(
     (op: BoardOp, undoOp?: BoardOp) => {
       if (undoOp) {
-        undoStackRef.current = [...undoStackRef.current.slice(-59), { undoOp, redoOp: op }];
+        undoStackRef.current = [
+          ...undoStackRef.current.slice(-(MAX_UNDO_HISTORY - 1)),
+          { undoOp, redoOp: op },
+        ];
         redoStackRef.current = [];
+        saveHistoryStacks(key, undoStackRef.current, redoStackRef.current);
         setUndoCount(undoStackRef.current.length);
         setRedoCount(0);
       }
       sendOp(op);
     },
-    [sendOp],
+    [key, sendOp],
   );
 
   const undo = useCallback(() => {
     const entry = undoStackRef.current.at(-1);
     if (!entry) return;
     undoStackRef.current = undoStackRef.current.slice(0, -1);
-    redoStackRef.current = [entry, ...redoStackRef.current];
+    redoStackRef.current = [entry, ...redoStackRef.current].slice(0, MAX_UNDO_HISTORY);
+    saveHistoryStacks(key, undoStackRef.current, redoStackRef.current);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     sendOp(entry.undoOp);
-  }, [sendOp]);
+  }, [key, sendOp]);
 
   const redo = useCallback(() => {
     const entry = redoStackRef.current[0];
     if (!entry) return;
     redoStackRef.current = redoStackRef.current.slice(1);
-    undoStackRef.current = [...undoStackRef.current, entry];
+    undoStackRef.current = [...undoStackRef.current, entry].slice(-MAX_UNDO_HISTORY);
+    saveHistoryStacks(key, undoStackRef.current, redoStackRef.current);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     sendOp(entry.redoOp);
-  }, [sendOp]);
+  }, [key, sendOp]);
+
+  const getLayoutEpoch = useCallback(() => layoutEpochRef.current, []);
 
   const boundAgent = agents.find((a) => a.boundBoardKey === key) ?? null;
 
@@ -209,6 +267,7 @@ export function useBoardHistory(key: string, config: Config) {
     redo,
     canUndo: undoCount > 0,
     canRedo: redoCount > 0,
+    getLayoutEpoch,
     saved,
     agents,
     boundAgent,

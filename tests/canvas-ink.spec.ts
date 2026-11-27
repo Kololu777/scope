@@ -4,7 +4,7 @@ for (const path of ["/", "/?review=scope"]) {
     "draw on the infinite canvas background, pan, zoom and export at " + path,
     async ({ page }) => {
       await page.goto(path);
-      await page.getByRole("button", { name: "無限キャンバス" }).click();
+      await page.getByRole("button", { name: "キャンバス", exact: true }).click();
       const stage = page.locator(".infinite-stage"),
         paper = stage.locator(".canvas-paper"),
         ink = stage.locator(".canvas-marks");
@@ -58,7 +58,7 @@ for (const path of ["/", "/?review=scope"]) {
 }
 test("ellipse, arrow, text and comment tools also place notes in free space", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "無限キャンバス" }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   const stage = page.locator(".infinite-stage"),
     b = (await stage.boundingBox())!;
   for (const name of ["楕円", "矢印", "コメント", "テキスト"]) {

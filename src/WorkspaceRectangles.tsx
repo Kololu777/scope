@@ -1,10 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Graphic, Overlay } from "./Overlay";
 import { pageView } from "./inspect";
-import type { Mark, Point } from "./model";
+import type { Mark, Point, Shape, ShapeKind } from "./model";
 
 type Props = {
   armed: boolean;
+  /** The figure being drawn. Extra figures of an outer annotation can be arrows or ellipses. */
+  kind?: ShapeKind;
+  /** Keep the drag in outer-screen units, also above previews and the canvas. */
+  outerOnly?: boolean;
   marks: Mark[];
   selected: string | null;
   color: string;
@@ -13,7 +17,7 @@ type Props = {
   onDisarm: () => void;
   onSelect: (id: string | null) => void;
   onEdit: (m: Mark) => void;
-  onGeometry: (id: string, a: Point, b: Point) => void;
+  onGeometry: (id: string, a: Point, b: Point, extra?: Shape[]) => void;
 };
 
 function viewport() {
@@ -64,7 +68,10 @@ export function WorkspaceRectangles(props: Props) {
         !e.isPrimary ||
         e.button !== 0 ||
         !(e.target instanceof Element) ||
-        e.target.closest(".infinite-stage,dialog,input,textarea,select,[contenteditable=true]")
+        e.target.closest(
+          (latest.current.outerOnly ? ".rect-editor,.tool-dock," : ".infinite-stage,") +
+            "dialog,input,textarea,select,[contenteditable=true]",
+        )
       )
         return;
       const owner = e.target;
@@ -113,7 +120,7 @@ export function WorkspaceRectangles(props: Props) {
       }
       const box = preview?.getBoundingClientRect(),
         id = preview?.closest<HTMLElement>("[data-variant-id]")?.dataset.variantId;
-      if (box && id && contains(box, start) && contains(box, end)) {
+      if (!latest.current.outerOnly && box && id && contains(box, start) && contains(box, end)) {
         latest.current.onDraw(id, normalized(start, box), normalized(end, box));
       } else {
         const screen = { left: 0, top: 0, ...viewport() };
@@ -171,7 +178,7 @@ export function WorkspaceRectangles(props: Props) {
             id: "outer-draft",
             variant: null,
             num: props.nextNumber,
-            kind: "rectangle",
+            kind: props.kind ?? "rectangle",
             start: normalized(drag.a, screen),
             end: normalized(drag.b, screen),
             color: props.color,

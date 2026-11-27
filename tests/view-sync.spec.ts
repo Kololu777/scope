@@ -29,9 +29,9 @@ test("nested Scope opens the canonical workspace, shares saved changes and synch
   );
   const leaf = inner.frameLocator(".preview-window iframe");
   await expect(leaf.locator(".workspace-card")).toHaveCount(5);
-  await page.getByRole("button", { name: "無限キャンバス" }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await page.getByRole("button", { name: "表示を同期", exact: true }).click();
-  await expect(inner.getByRole("button", { name: "無限キャンバス" })).toHaveAttribute(
+  await expect(inner.getByRole("button", { name: "キャンバス", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

@@ -6,7 +6,7 @@ test("responsive expansion in infinite canvas supports per-board devices, toggli
   await page.goto("/");
 
   // Enter Infinite Canvas: normal candidates are shown.
-  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await expect(page.locator(".infinite-stage .candidate")).toHaveCount(4);
 
   // Turn ON responsive expansion inside Infinite Canvas.
@@ -57,7 +57,7 @@ test("responsive expansion in infinite canvas supports per-board devices, toggli
 
   // Reloading keeps this board's device selection.
   await page.reload();
-  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await page.getByRole("button", { name: "レスポンシブ展開", exact: true }).click();
   await expect(page.locator('[data-responsive-device="pc"]')).toBeVisible();
   await expect(page.locator('[data-responsive-device="iphone"]')).toBeVisible();
@@ -109,7 +109,7 @@ test("scope.config.json responsive list customizes target devices", async ({ pag
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await page.getByRole("button", { name: "レスポンシブ展開", exact: true }).click();
 
   await expect(page.locator('[data-responsive-device="pc"]')).toBeVisible();

@@ -1,10 +1,11 @@
 import { useViewState, SyncViewButton } from "./WorkspaceView";
-import { useLayoutEffect, useRef } from "react";
-import { Check, Trash2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { Check, Trash2, X } from "lucide-react";
 import { AnnotationButtons, NewlineHint, submitAnnotation } from "./AnnotationKeys";
 import { icons } from "./DrawingTools";
-import { colors, names } from "./model";
-import type { Kind, Mark, Size } from "./model";
+import { colors, names, partLabel, shapeKinds } from "./model";
+import type { Kind, Mark, ShapeKind, Size } from "./model";
 
 export const rectangleOptions = [
   { id: "side", name: "右パネル", description: "入力欄をインスペクターに置く" },
@@ -27,6 +28,10 @@ type Props = {
   onSave: (m: Mark) => void;
   onDelete: () => void;
   onColor: (color: string) => void;
+  /** Currently armed shape for continuous drawing while this editor stays open. */
+  drawKind?: ShapeKind | null;
+  onDrawKindChange?: (kind: ShapeKind | null) => void;
+  onRemoveShape?: (index: number) => void;
 };
 function anchorSelectors(kind: Kind) {
   switch (kind) {
@@ -64,10 +69,15 @@ export function AnchoredMarkEditor({
   onSave,
   onDelete,
   onColor,
+  drawKind = null,
+  onDrawKindChange,
+  onRemoveShape,
 }: Props) {
   const [body, setBody] = useViewState("note.body." + mark.id, mark.body);
+  const [hoveredPart, setHoveredPart] = useState<number | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
-  const outsidePress = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const manualPosRef = useRef<{ x: number; y: number } | null>(null);
   const isRectangle = mark.kind === "rectangle";
   const hasDimensions = mark.kind === "rectangle" || mark.kind === "ellipse";
   const requiresBody = mark.kind === "comment" || mark.kind === "text";
@@ -81,16 +91,69 @@ export function AnchoredMarkEditor({
   const height = Math.round(
     Math.abs(mark.start.y - mark.end.y) * (mark.surface === "canvas" ? 1 : size.height),
   );
+  const extraCount = mark.extra?.length ?? 0;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    let outsideStart: { id: number; x: number; y: number } | null = null;
+    const onDown = (e: PointerEvent) => {
+      if (!e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return;
+      if (e.target.closest(".rect-editor,.tool-dock")) {
+        outsideStart = null;
+        return;
+      }
+      outsideStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!outsideStart || outsideStart.id !== e.pointerId) return;
+      const dist = Math.hypot(e.clientX - outsideStart.x, e.clientY - outsideStart.y);
+      outsideStart = null;
+      if (dist < 4) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointerup", onUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointerup", onUp, true);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    if (hoveredPart === null) return;
+    const selector = `[data-hit="${CSS.escape(mark.id)}"][data-part="${hoveredPart}"]`;
+    const nodes = Array.from(document.querySelectorAll(selector));
+    for (const node of nodes) node.classList.add("is-part-highlight");
+    return () => {
+      for (const node of nodes) node.classList.remove("is-part-highlight");
+    };
+  }, [hoveredPart, mark.id, extraCount]);
 
   useLayoutEffect(() => {
     const el = ref.current!;
     const escapedId = CSS.escape(mark.id);
-    const anchors = anchorSelectors(mark.kind).flatMap((selector) =>
-      Array.from(document.querySelectorAll(selector + '[data-hit="' + escapedId + '"]')),
+    const selectors = [
+      ...anchorSelectors(mark.kind),
+      ".shape",
+      ".arrow-layer line",
+      ".mark-pin.part-pin",
+    ];
+    const anchors = Array.from(
+      new Set(
+        selectors.flatMap((selector) =>
+          Array.from(document.querySelectorAll(selector + '[data-hit="' + escapedId + '"]')),
+        ),
+      ),
     );
     const side = document.querySelector(".inspector .side-scroll");
     const dock = document.querySelector(".tool-area")!;
-    el.showModal();
+    if (!el.open) el.show();
     function place() {
       const gap = 10,
         clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
@@ -107,8 +170,15 @@ export function AnchoredMarkEditor({
             ? sideRect!.width - 24
             : layout === "bar"
               ? Math.min(830, dockRect.width - 16)
-              : 268,
+              : 288,
         ) + "px";
+      if (manualPosRef.current) {
+        const mx = clamp(manualPosRef.current.x, gap, innerWidth - el.offsetWidth - gap);
+        const my = clamp(manualPosRef.current.y, gap, innerHeight - el.offsetHeight - gap);
+        el.style.left = mx + "px";
+        el.style.top = my + "px";
+        return;
+      }
       const r = anchorRect(anchors),
         w = el.offsetWidth,
         h = el.offsetHeight;
@@ -116,21 +186,30 @@ export function AnchoredMarkEditor({
       let y =
         layout === "side" ? sideRect!.top + 14 : Math.min(innerHeight, dockRect.bottom) - h - 6;
       if (layout === "edge" && r) {
+        const previewCard = anchors[0]?.closest<HTMLElement>(".preview-window");
+        const cardRect =
+          drawKind && previewCard && mark.variant !== null
+            ? previewCard.getBoundingClientRect()
+            : null;
         const by = clamp(r.top, gap, innerHeight - h - gap),
           bx = clamp(r.left, gap, innerWidth - w - gap);
-        const places = [
+        const cardPlaces: [number, number][] = cardRect
+          ? [
+              [cardRect.right + gap, clamp(cardRect.top, gap, innerHeight - h - gap)],
+              [cardRect.left - w - gap, clamp(cardRect.top, gap, innerHeight - h - gap)],
+              [clamp(cardRect.left, gap, innerWidth - w - gap), cardRect.bottom + gap],
+              [clamp(cardRect.left, gap, innerWidth - w - gap), cardRect.top - h - gap],
+            ]
+          : [];
+        const shapePlaces: [number, number][] = [
           [r.right + gap, by],
           [r.left - w - gap, by],
           [bx, r.bottom + gap],
           [bx, r.top - h - gap],
         ];
-        const fit = places.find(
-          ([left, top]) =>
-            left >= gap &&
-            top >= gap &&
-            left + w <= innerWidth - gap &&
-            top + h <= innerHeight - gap,
-        );
+        const fits = ([left, top]: [number, number]) =>
+          left >= gap && top >= gap && left + w <= innerWidth - gap && top + h <= innerHeight - gap;
+        const fit = cardPlaces.find(fits) ?? shapePlaces.find(fits);
         if (fit) [x, y] = fit;
         else {
           el.dataset.layout = "bar";
@@ -170,9 +249,42 @@ export function AnchoredMarkEditor({
       observer.disconnect();
       window.removeEventListener("resize", place);
       document.removeEventListener("scroll", place, true);
-      el.close();
+      if (el.open) el.close();
     };
-  }, [mark.id, mark.kind, placement]);
+  }, [mark.id, mark.kind, mark.variant, placement, extraCount, drawKind]);
+
+  function insertPartRef(refText: string) {
+    setBody((prev) => (prev && !/\s$/.test(prev) ? prev + " " + refText : prev + refText));
+    textareaRef.current?.focus();
+  }
+
+  function startDragEditor(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || (e.target as Element).closest("button")) return;
+    const el = ref.current;
+    if (!el) return;
+    const startRect = el.getBoundingClientRect();
+    const ox = e.clientX - startRect.left;
+    const oy = e.clientY - startRect.top;
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    const onMove = (ev: PointerEvent) => {
+      const gap = 8;
+      const x = Math.max(gap, Math.min(innerWidth - el.offsetWidth - gap, ev.clientX - ox));
+      const y = Math.max(gap, Math.min(innerHeight - el.offsetHeight - gap, ev.clientY - oy));
+      manualPosRef.current = { x, y };
+      el.style.left = x + "px";
+      el.style.top = y + "px";
+    };
+    const onEnd = () => {
+      target.removeEventListener("pointermove", onMove);
+      target.removeEventListener("pointerup", onEnd);
+      target.removeEventListener("pointercancel", onEnd);
+    };
+    target.addEventListener("pointermove", onMove);
+    target.addEventListener("pointerup", onEnd);
+    target.addEventListener("pointercancel", onEnd);
+  }
+
   return (
     <dialog
       ref={ref}
@@ -180,19 +292,6 @@ export function AnchoredMarkEditor({
       data-scope-component="AnchoredMarkEditor"
       data-scope-source="src/RectangleEditor.tsx"
       aria-label={label + " #" + mark.num + " の注釈"}
-      onPointerDown={(e) => {
-        outsidePress.current =
-          e.target === e.currentTarget && !onEditor(e.currentTarget, e.clientX, e.clientY);
-      }}
-      onClick={(e) => {
-        if (
-          outsidePress.current &&
-          e.target === e.currentTarget &&
-          !onEditor(e.currentTarget, e.clientX, e.clientY)
-        )
-          onClose();
-        outsidePress.current = false;
-      }}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -204,21 +303,107 @@ export function AnchoredMarkEditor({
           onSave({ ...mark, body: body.trim() });
         }}
       >
-        <div className="rect-heading">
+        <div className="rect-heading" onPointerDown={startDragEditor}>
           <Icon size={16} style={{ color: mark.color }} />
           <strong>
             {label} #{mark.num}
           </strong>
-          {hasDimensions && (
+          {hasDimensions && !extraCount && (
             <code>
               {width} × {height} px
             </code>
           )}
+          {!outlineOnly && onDrawKindChange && (
+            <div className="rect-shape-seg" role="group" aria-label="続けて描く図形">
+              {shapeKinds.map((kind) => {
+                const ShapeIcon = icons[kind];
+                const active = drawKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={active ? "active" : undefined}
+                    aria-pressed={active}
+                    aria-label={names[kind] + "を追加"}
+                    title={
+                      active
+                        ? names[kind] + "を連続追加中（クリックで一時停止）"
+                        : names[kind] + "に切り替えて続けて描く"
+                    }
+                    onClick={() => onDrawKindChange(active ? null : kind)}
+                  >
+                    <ShapeIcon size={14} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+        {!outlineOnly && extraCount > 0 && (
+          <div className="rect-shapes" role="group" aria-label="この注釈の図形">
+            <span
+              className="shape-chip"
+              style={{ color: mark.color }}
+              onMouseEnter={() => setHoveredPart(0)}
+              onMouseLeave={() => setHoveredPart(null)}
+            >
+              <button
+                type="button"
+                className="shape-chip-ref"
+                title={"本文に " + mark.num + " を挿入"}
+                onClick={() => insertPartRef(String(mark.num))}
+              >
+                <Icon size={12} />
+                {mark.num}
+              </button>
+            </span>
+            {mark.extra?.map((shape, i) => {
+              const ShapeIcon = icons[shape.kind];
+              const name = partLabel(mark.num, i + 1);
+              return (
+                <span
+                  className="shape-chip"
+                  key={i}
+                  style={{ color: mark.color }}
+                  onMouseEnter={() => setHoveredPart(i + 1)}
+                  onMouseLeave={() => setHoveredPart(null)}
+                >
+                  <button
+                    type="button"
+                    className="shape-chip-ref"
+                    title={"本文に " + name + " を挿入"}
+                    onClick={() => insertPartRef(name)}
+                  >
+                    <ShapeIcon size={12} />
+                    {name}
+                  </button>
+                  <button
+                    type="button"
+                    className="shape-chip-del"
+                    aria-label={"図形 " + name + " を削除"}
+                    title={"図形 " + name + " を削除"}
+                    onClick={() => {
+                      setHoveredPart(null);
+                      onRemoveShape?.(i);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+        {!outlineOnly && drawKind && (
+          <p className="rect-draw-hint">
+            開いたまま画面をドラッグで<strong>{names[drawKind]}</strong>を追加
+          </p>
+        )}
         {!outlineOnly && (
           <label className="rect-note">
             <span>フィードバック</span>
             <textarea
+              ref={textareaRef}
               autoFocus
               aria-label="フィードバック"
               placeholder={mark.kind === "text" ? "テキストを入力…" : "コメントを入力…"}
@@ -268,11 +453,6 @@ export function AnchoredMarkEditor({
       </form>
     </dialog>
   );
-}
-
-function onEditor(el: HTMLDialogElement, x: number, y: number) {
-  const r = el.getBoundingClientRect();
-  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
 export function RectangleReplay({ option }: { option: (typeof rectangleOptions)[number] }) {

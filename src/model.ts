@@ -43,6 +43,10 @@ export type Measure = {
   color: string;
   source?: string;
 };
+export const shapeKinds = ["rectangle", "ellipse", "arrow"] as const;
+export type ShapeKind = (typeof shapeKinds)[number];
+/** One figure of an annotation. Extra figures share the mark's coordinate space. */
+export type Shape = { kind: ShapeKind; start: Point; end: Point };
 export type Mark = {
   id: string;
   num: number;
@@ -53,6 +57,8 @@ export type Mark = {
   kind: Kind;
   start: Point;
   end: Point;
+  /** Additional figures that belong to the same comment, e.g. "move this (1) to here (2)". */
+  extra?: Shape[];
   color: string;
   body: string;
   resolution?: { body: string; at: string };
@@ -60,6 +66,26 @@ export type Mark = {
   view?: PageView;
   target?: Measure;
 };
+/** Applies one point transform to every figure of a mark. */
+export function mapMarkPoints<T extends { start: Point; end: Point; extra?: Shape[] }>(
+  mark: T,
+  f: (p: Point) => Point,
+): T {
+  return {
+    ...mark,
+    start: f(mark.start),
+    end: f(mark.end),
+    extra: mark.extra?.map((s) => ({ ...s, start: f(s.start), end: f(s.end) })),
+  };
+}
+/** Every point of a mark, for bounding boxes. */
+export function markPoints(mark: { start: Point; end: Point; extra?: Shape[] }) {
+  return [mark.start, mark.end, ...(mark.extra ?? []).flatMap((s) => [s.start, s.end])];
+}
+/** The label of an extra figure: #3 has figures 3, 3-2, 3-3 … */
+export function partLabel(num: number, index: number) {
+  return index ? num + "-" + (index + 1) : String(num);
+}
 export function isOuterMark(m: Mark) {
   return m.variant === null && m.surface !== "canvas";
 }
@@ -354,14 +380,18 @@ export function visibleMark(mark: Mark, view: PageView, size: Size): Mark | null
     x: (p.x * recorded.width) / size.width + offset.x,
     y: (p.y * recorded.height) / size.height + offset.y,
   });
-  const start = shift(mark.start),
-    end = shift(mark.end);
-  if (
-    Math.max(start.x, end.x) < 0 ||
-    Math.min(start.x, end.x) > 1 ||
-    Math.max(start.y, end.y) < 0 ||
-    Math.min(start.y, end.y) > 1
-  )
+  const shown = mapMarkPoints(mark, shift);
+  const xs = markPoints(shown).map((p) => p.x),
+    ys = markPoints(shown).map((p) => p.y);
+  if (Math.max(...xs) < 0 || Math.min(...xs) > 1 || Math.max(...ys) < 0 || Math.min(...ys) > 1)
     return null;
-  return { ...mark, start, end };
+  return shown;
+}
+/** Inverse of visibleMark for one point: a point drawn in the current view, in the mark's own units. */
+export function toMarkSpace(mark: Mark, p: Point, view: PageView, size: Size): Point {
+  const recorded = mark.viewport ?? size;
+  return {
+    x: (p.x * size.width - ((mark.view?.scroll.x ?? 0) - view.scroll.x)) / recorded.width,
+    y: (p.y * size.height - ((mark.view?.scroll.y ?? 0) - view.scroll.y)) / recorded.height,
+  };
 }

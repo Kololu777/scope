@@ -1,7 +1,17 @@
 import { canvasLayout, cardWidth, canvasToOverlay } from "./canvas-layout";
 import { capture, pageView } from "./inspect";
 import { captureFrame, localWindow, readView } from "./frame-api";
-import { isOuterMark, letter, names, visibleMark, statusOf, statusLabels } from "./model";
+import {
+  isOuterMark,
+  letter,
+  mapMarkPoints,
+  markPoints,
+  names,
+  partLabel,
+  visibleMark,
+  statusOf,
+  statusLabels,
+} from "./model";
 import type { Board, Config, Mark, PageView, Size, Variant } from "./model";
 import { sameSize, type ResponsiveDevice } from "./responsive";
 
@@ -76,10 +86,12 @@ function buildMarkCrop(
   const natW = image.naturalWidth || surfaceSize.width;
   const natH = image.naturalHeight || surfaceSize.height;
   if (!natW || !natH) return null;
-  const sx1 = Math.min(mark.start.x, mark.end.x) * natW;
-  const sy1 = Math.min(mark.start.y, mark.end.y) * natH;
-  const sx2 = Math.max(mark.start.x, mark.end.x) * natW;
-  const sy2 = Math.max(mark.start.y, mark.end.y) * natH;
+  const xs = markPoints(mark).map((p) => p.x),
+    ys = markPoints(mark).map((p) => p.y);
+  const sx1 = Math.min(...xs) * natW;
+  const sy1 = Math.min(...ys) * natH;
+  const sx2 = Math.max(...xs) * natW;
+  const sy2 = Math.max(...ys) * natH;
   const pad = 140;
   let left = Math.max(0, Math.floor(sx1 - pad));
   let top = Math.max(0, Math.floor(sy1 - pad));
@@ -110,17 +122,10 @@ function buildMarkCrop(
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(image, left, top, srcW, srcH, 0, 0, outW, outH);
-  const localMark: Mark = {
-    ...mark,
-    start: {
-      x: (mark.start.x * natW - left) / srcW,
-      y: (mark.start.y * natH - top) / srcH,
-    },
-    end: {
-      x: (mark.end.x * natW - left) / srcW,
-      y: (mark.end.y * natH - top) / srcH,
-    },
-  };
+  const localMark = mapMarkPoints(mark, (p) => ({
+    x: (p.x * natW - left) / srcW,
+    y: (p.y * natH - top) / srcH,
+  }));
   drawMark(ctx, localMark, outW, outH);
   return {
     markId: mark.id,
@@ -193,6 +198,7 @@ export function makePrompt(
           ", " +
           py(m.end.y) +
           ")",
+        ...extraShapeLines(m, px, py),
       );
       if (m.viewport)
         lines.push(
@@ -233,7 +239,40 @@ export function makePrompt(
   }
   return lines.join("\n").trim();
 }
+/** Figures that share one comment are listed by the labels drawn on the image (3, 3-2, 3-3 …). */
+function extraShapeLines(m: Mark, px: (x: number) => number, py: (y: number) => number) {
+  if (!m.extra?.length) return [];
+  return [
+    "  同じ注釈の追加図形（画像のラベル " +
+      partLabel(m.num, 0) +
+      " が上の位置。コメントはすべての図形を合わせて読んでください）:",
+    ...m.extra.map(
+      (s, i) =>
+        "    " +
+        partLabel(m.num, i + 1) +
+        " [" +
+        names[s.kind] +
+        "] (" +
+        px(s.start.x) +
+        ", " +
+        py(s.start.y) +
+        ") → (" +
+        px(s.end.x) +
+        ", " +
+        py(s.end.y) +
+        ")",
+    ),
+  ];
+}
 function drawMark(ctx: CanvasRenderingContext2D, mark: Mark, w: number, h: number) {
+  for (const [i, shape] of (mark.extra ?? []).entries())
+    drawMark(
+      ctx,
+      { ...mark, ...shape, extra: undefined, num: 0, body: partLabel(mark.num, i + 1) },
+      w,
+      h,
+    );
+  const label = mark.num ? String(mark.num) : mark.body;
   const ax = mark.start.x * w,
     ay = mark.start.y * h,
     bx = mark.end.x * w,
@@ -275,21 +314,22 @@ function drawMark(ctx: CanvasRenderingContext2D, mark: Mark, w: number, h: numbe
     for (const [i, line] of mark.body.split("\n").entries())
       ctx.fillText(line, ax, ay + 28 * (i + 1));
   }
+  ctx.font = "bold 17px sans-serif";
   const r = 15,
-    cx = Math.max(r, Math.min(w - r, x)),
+    half = Math.max(r, ctx.measureText(label).width / 2 + 7),
+    cx = Math.max(half, Math.min(w - half, x)),
     cy = Math.max(r, Math.min(h - r, y));
   ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.roundRect(cx - half, cy - r, half * 2, r * 2, r);
   ctx.fillStyle = mark.color;
   ctx.fill();
   ctx.strokeStyle = "white";
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.fillStyle = "white";
-  ctx.font = "bold 17px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(String(mark.num), cx, cy);
+  ctx.fillText(label, cx, cy);
   ctx.textAlign = "start";
   ctx.textBaseline = "alphabetic";
 }
@@ -515,6 +555,7 @@ export function makeResponsivePrompt(
           ", " +
           py(m.end.y) +
           ")",
+        ...extraShapeLines(m, px, py),
         "  記録時のビューポート: " + device.size.width + " × " + device.size.height + " CSS px",
         "  状態: " + statusLabels[statusOf(m)],
         "  注釈ID: " + m.id,
@@ -709,11 +750,7 @@ function drawCanvasMap(
   for (const m of marks)
     drawMark(
       ctx,
-      {
-        ...m,
-        start: canvasToOverlay(m.start, camera, size),
-        end: canvasToOverlay(m.end, camera, size),
-      },
+      mapMarkPoints(m, (p) => canvasToOverlay(p, camera, size)),
       size.width,
       size.height,
     );

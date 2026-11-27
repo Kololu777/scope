@@ -1,5 +1,6 @@
 import { useViewState } from "./WorkspaceView";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent, ReactNode } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
 import type { Point, Size, Variant } from "./model";
@@ -111,6 +112,8 @@ type Props = {
   children: (v: Variant, index: number) => ReactNode;
 };
 const maxZoom = 4;
+/** Stage width above which the zoom control fits left of the centred tool dock. */
+const navBesideDock = 900;
 function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
   const factor = scale / camera.scale;
   return {
@@ -204,15 +207,26 @@ export function BoardStage({
     });
   }
   const [paintHost, setPaintHost] = useState<HTMLDivElement | null>(null);
+  // The zoom control lives in the dock row of the surrounding canvas area, off the board itself.
+  const [navHost, setNavHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setNavHost(ref.current?.parentElement ?? null), []);
   const penDown = useRef(false);
+  // The first view fills the frame like a grid. The zoom control sits beside the tool dock,
+  // so only narrow screens (where it stays above the dock) keep a strip free for it.
+  const edge = 12,
+    reserved = viewport.width > navBesideDock ? 0 : 44;
   const fit = Math.max(
     0.001,
-    Math.min(1, (viewport.width - 38) / width, (viewport.height - 68) / height),
+    Math.min(
+      maxZoom,
+      (viewport.width - edge * 2) / width,
+      (viewport.height - edge * 2 - reserved) / height,
+    ),
   );
   const camera = manual ?? {
     scale: fit,
     x: (viewport.width - width * fit) / 2 - left * fit,
-    y: (viewport.height - 38 - height * fit) / 2 - top * fit,
+    y: (viewport.height - reserved - height * fit) / 2 - top * fit,
   };
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
@@ -472,44 +486,51 @@ export function BoardStage({
       {free && ink.enabled && !hand && paintHost && (
         <CanvasInk ink={ink} camera={camera} size={viewport} host={paintHost} />
       )}
-      {free && (
-        <div className="canvas-navigation" role="group" aria-label="キャンバス操作">
-          <button
-            className="icon tiny"
-            title="手のひらで移動"
-            aria-label="手のひらで移動"
-            aria-pressed={hand}
-            onClick={onToggleHand}
+      {free &&
+        navHost &&
+        createPortal(
+          <div
+            className={"canvas-navigation" + (viewport.width > navBesideDock ? " beside-dock" : "")}
+            role="group"
+            aria-label="キャンバス操作"
           >
-            <Hand />
-          </button>
-          <button
-            className="icon tiny"
-            aria-label="縮小"
-            title="縮小"
-            onClick={() => zoom(1 / 1.25, center)}
-          >
-            <Minus />
-          </button>
-          <output aria-label="ズーム倍率">{Math.round(camera.scale * 100)}%</output>
-          <button
-            className="icon tiny"
-            aria-label="拡大"
-            title="拡大"
-            onClick={() => zoom(1.25, center)}
-          >
-            <Plus />
-          </button>
-          <button
-            className="fit-canvas"
-            title="すべての候補を画面に収める"
-            onClick={() => setManual(null)}
-          >
-            <Scan size={14} />
-            全体表示
-          </button>
-        </div>
-      )}
+            <button
+              className="icon tiny"
+              title="手のひらで移動"
+              aria-label="手のひらで移動"
+              aria-pressed={hand}
+              onClick={onToggleHand}
+            >
+              <Hand />
+            </button>
+            <button
+              className="icon tiny"
+              aria-label="縮小"
+              title="縮小"
+              onClick={() => zoom(1 / 1.25, center)}
+            >
+              <Minus />
+            </button>
+            <output aria-label="ズーム倍率">{Math.round(camera.scale * 100)}%</output>
+            <button
+              className="icon tiny"
+              aria-label="拡大"
+              title="拡大"
+              onClick={() => zoom(1.25, center)}
+            >
+              <Plus />
+            </button>
+            <button
+              className="fit-canvas"
+              title="すべての候補を画面に収める"
+              onClick={() => setManual(null)}
+            >
+              <Scan size={14} />
+              全体表示
+            </button>
+          </div>,
+          navHost,
+        )}
     </div>
   );
 }

@@ -19,7 +19,7 @@ test("creating a multi-route workspace opens all pages horizontally in infinite 
   await page.getByRole("link", { name: "App Flow を開く" }).click();
 
   // Opens directly in Infinite Canvas with all 3 routes laid out horizontally.
-  await expect(page.getByRole("button", { name: "無限キャンバス", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "キャンバス", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -78,7 +78,7 @@ test("wireframe demo board renders 4 interactive pages horizontally in infinite 
   page,
 }) => {
   await page.goto("/?review=wireframe");
-  await expect(page.getByRole("button", { name: "無限キャンバス", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "キャンバス", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -137,6 +137,50 @@ test("scope-wire board renders Scope's own live screens connected by real transi
   expect(Date.now() - started).toBeLessThan(3000);
 });
 
+test("auto-arrange preserves grid on zero-edge boards, keeps marks on undo, and survives reload", async ({
+  page,
+}) => {
+  await page.goto("/?review=rectangles");
+  const tiles = page.locator(".infinite-stage [data-variant-id]");
+  await expect(tiles).toHaveCount(4);
+
+  // Drag the first card to create a custom position, then add a mark.
+  const firstHead = page.locator(".candidate-head").first();
+  const headBox = (await firstHead.boundingBox())!;
+  await page.mouse.move(headBox.x + 24, headBox.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(headBox.x + 140, headBox.y + 80, { steps: 6 });
+  await page.mouse.up();
+
+  await page.getByRole("button", { name: "コメントツール" }).click();
+  await page
+    .locator(".overlay")
+    .first()
+    .click({ position: { x: 40, y: 40 } });
+  await page.getByRole("textbox", { name: "フィードバック" }).fill("消えてはいけない注釈");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.locator(".note-card")).toContainText("消えてはいけない注釈");
+
+  // Auto-arrange on a 0-edge 4-variant board arranges in a 2x2 grid (not 1x4 horizontal row).
+  await page.getByRole("button", { name: "自動整列" }).click();
+  await expect(page.locator(".layout-toast")).toContainText("グリッド状に自動整列しました");
+  const boxes = await tiles.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(boxes[2].y).toBeGreaterThan(boxes[0].y + 20);
+
+  // Reload the tab: sessionStorage undo history stays alive and restores the pre-arrange layout
+  // WITHOUT deleting the mark.
+  await page.reload();
+  await expect(page.getByRole("button", { name: "元に戻す" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "初期配置に戻す" })).toBeVisible();
+  await page.getByRole("button", { name: "元に戻す" }).click();
+  await expect(page.locator(".note-card")).toContainText("消えてはいけない注釈");
+
+  // Explicit reset clears canvasPositions cleanly.
+  await page.getByRole("button", { name: "初期配置に戻す" }).click();
+  await expect(page.getByRole("button", { name: "初期配置に戻す" })).toHaveCount(0);
+  await expect(page.locator(".note-card")).toContainText("消えてはいけない注釈");
+});
+
 test("external hash-section sites discover links via /api/agent/links and draw hub transition lines", async ({
   page,
 }) => {
@@ -159,7 +203,7 @@ test("external hash-section sites discover links via /api/agent/links and draw h
   await page.getByRole("button", { name: "作成", exact: true }).click();
   await page.getByRole("link", { name: "External LP を開く" }).click();
 
-  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await page.getByRole("button", { name: "複数ルート追加" }).click();
   await page.getByRole("button", { name: "表示中ページからリンクを自動取得" }).click();
 

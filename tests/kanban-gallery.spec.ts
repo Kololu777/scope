@@ -142,7 +142,7 @@ test("one visibility control filters candidate, canvas and outer ink, including 
     );
   });
   await page.goto("/?review=scope");
-  await page.getByRole("button", { name: "無限キャンバス" }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   const filter = page.getByLabel("フィードバックの表示");
   await expect(filter).toHaveValue("open");
   await expect(page.locator(".note-card")).toHaveCount(2);

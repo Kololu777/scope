@@ -24,7 +24,7 @@ export type BoardOp =
       at: Point;
       basePositions?: Record<string, Point>;
     }
-  | { type: "setCanvasPositions"; positions: Record<string, Point> }
+  | { type: "setCanvasPositions"; positions: Record<string, Point> | null }
   | { type: "upsertVariant"; variant: Variant }
   | { type: "removeVariant"; id: string }
   | { type: "addVariants"; variants: Variant[]; canvasPositions?: Record<string, Point> }
@@ -102,8 +102,12 @@ export function applyBoardOp(board: Board, op: BoardOp): Board {
         },
         updatedAt: stamp(),
       };
-    case "setCanvasPositions":
-      return { ...board, canvasPositions: op.positions, updatedAt: stamp() };
+    case "setCanvasPositions": {
+      const next: Board = { ...board, updatedAt: stamp() };
+      if (op.positions) next.canvasPositions = op.positions;
+      else delete next.canvasPositions;
+      return next;
+    }
     case "upsertVariant": {
       const old = board.variants.find((candidate) => candidate.id === op.variant.id);
       return {

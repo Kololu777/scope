@@ -122,11 +122,10 @@ export function applyBoardOperation(board, op) {
       };
     }
     case "setCanvasPositions": {
-      return {
-        ...board,
-        canvasPositions: op.positions,
-        updatedAt: stamp(),
-      };
+      const next = { ...board, updatedAt: stamp() };
+      if (op.positions && typeof op.positions === "object") next.canvasPositions = op.positions;
+      else delete next.canvasPositions;
+      return next;
     }
     case "upsertVariant": {
       const v = op.variant;

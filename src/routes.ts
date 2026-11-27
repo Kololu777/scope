@@ -164,10 +164,26 @@ export function autoFlowLayout(
     out.set(v.id, []);
     inDeg.set(v.id, 0);
   }
+  let validEdgeCount = 0;
   for (const e of edges) {
     if (!out.has(e.from) || !out.has(e.to) || e.from === e.to) continue;
     out.get(e.from)!.push(e.to);
     inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
+    validEdgeCount++;
+  }
+  // When no transition links exist between variants, arrange in a clean multi-row grid
+  // instead of collapsing every card into a single horizontal strip.
+  if (validEdgeCount === 0) {
+    const cols = viewport.height > viewport.width ? Math.min(4, Math.max(1, variants.length)) : 2;
+    const gap = 32;
+    const positions: Record<string, Point> = {};
+    variants.forEach((v, i) => {
+      positions[v.id] = {
+        x: (i % cols) * (cardWidth + gap),
+        y: Math.floor(i / cols) * (cardHeight + gap),
+      };
+    });
+    return positions;
   }
   // Pick root: prefer node with highest (out-degree - in-degree), tie-break by original order.
   let rootId = variants[0].id;

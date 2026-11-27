@@ -1,3 +1,4 @@
+import { markPoints } from "./model";
 import type { Mark, Point, Size, Variant } from "./model";
 
 export type Camera = Point & { scale: number };
@@ -31,10 +32,7 @@ export function canvasLayout(
     include(p);
     include({ x: p.x + cardWidth, y: p.y + cardHeight });
   }
-  for (const m of marks) {
-    include(m.start);
-    include(m.end);
-  }
+  for (const m of marks) for (const p of markPoints(m)) include(p);
   return { locations, cardHeight, left, top, width: right - left, height: bottom - top };
 }
 

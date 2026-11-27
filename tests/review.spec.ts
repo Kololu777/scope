@@ -163,7 +163,7 @@ test("add a candidate, focus it, restore grid, and fit a narrow screen", async (
   await page.getByRole("button", { name: "追加", exact: true }).click();
   await page.getByRole("button", { name: "単体", exact: true }).click();
   await expect(page.locator(".tile .candidate-title")).toHaveText(/Header test/);
-  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".tile")).toHaveCount(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
@@ -311,7 +311,7 @@ test("review the current Scope board, interact with it, and export its rendered 
   await inner.getByRole("switch", { name: "注釈モード" }).click();
   await inner.frameLocator("iframe").first().getByRole("button", { name: "1 増やす" }).click();
   await expect(inner.frameLocator("iframe").first().locator("output")).toHaveText("1");
-  await inner.getByRole("button", { name: "無限キャンバス", exact: true }).press("m");
+  await inner.getByRole("button", { name: "キャンバス", exact: true }).press("m");
   await expect(inner.getByRole("switch", { name: "注釈モード" })).toHaveAttribute(
     "aria-checked",
     "true",
@@ -538,6 +538,7 @@ test("arrow, ellipse, and text tools open the sharp anchored editor without blur
 }) => {
   await page.goto("/?review=scope");
   const layer = page.locator(".overlay").first();
+  await expect(layer).toBeVisible();
   const area = (await layer.boundingBox())!;
 
   async function expectNoOverlap(
@@ -632,7 +633,7 @@ test("infinite canvas pans, zooms, moves a live candidate, and draws in its orig
   const live = page.frameLocator(".preview-window iframe").first();
   await page.getByRole("switch", { name: "注釈モード" }).click();
   await live.getByRole("button", { name: "1 増やす" }).click();
-  const free = page.getByRole("button", { name: "無限キャンバス" });
+  const free = page.getByRole("button", { name: "キャンバス", exact: true });
   await free.click();
   await expect(live.locator("output")).toHaveText("1");
   const stage = page.locator(".infinite-stage"),
@@ -719,7 +720,7 @@ test("?config= loads a same-origin board config in the live Scope UI", async ({ 
   await page.goto("/?config=/artifacts/sample-board/scope.config.json");
   await expect(page.locator(".breadcrumb strong")).toHaveText("Sample Artifact Board");
   await expect(page.locator(".candidate")).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "無限キャンバス", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "キャンバス", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

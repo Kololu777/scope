@@ -131,6 +131,7 @@ export function Inspector({
                         <span className="note-kind">
                           <Icon size={13} />
                           {names[m.kind]}
+                          {m.extra?.length ? " +" + m.extra.length + " 図形" : ""}
                         </span>
                         <span className="note-letter">
                           {variant

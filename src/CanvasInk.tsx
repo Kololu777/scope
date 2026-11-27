@@ -1,5 +1,5 @@
 import { Overlay } from "./Overlay";
-import { emptyView, type Mark, type Size } from "./model";
+import { emptyView, mapMarkPoints, type Mark, type Size } from "./model";
 import { canvasToOverlay, overlayToCanvas, type Camera } from "./canvas-layout";
 import type { ComponentProps } from "react";
 
@@ -28,11 +28,7 @@ export function CanvasInk({
   host: HTMLElement;
 }) {
   const fromScreen = (p: { x: number; y: number }) => overlayToCanvas(p, camera, size);
-  const projected = ink.marks.map((m) => ({
-    ...m,
-    start: canvasToOverlay(m.start, camera, size),
-    end: canvasToOverlay(m.end, camera, size),
-  }));
+  const projected = ink.marks.map((m) => mapMarkPoints(m, (p) => canvasToOverlay(p, camera, size)));
   return (
     <div className="canvas-paper">
       <Overlay
@@ -47,7 +43,10 @@ export function CanvasInk({
         measurement={null}
         onInspect={() => {}}
         onCreate={(kind, a, b) => ink.onCreate(kind, fromScreen(a), fromScreen(b))}
-        onGeometry={(id, a, b) => ink.onGeometry(id, fromScreen(a), fromScreen(b))}
+        onGeometry={(id, a, b, extra) => {
+          const next = mapMarkPoints({ start: a, end: b, extra }, fromScreen);
+          ink.onGeometry(id, next.start, next.end, next.extra);
+        }}
         onEditMark={(projectedMark) => {
           const original = ink.marks.find((m) => m.id === projectedMark.id);
           if (original) ink.onEditMark(original);

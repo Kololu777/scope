@@ -65,7 +65,7 @@ test("portrait presets reflow live pages, fit the grid and export annotated port
   await picker.selectOption("1080x1920");
   await page.reload();
   await expect(picker).toHaveValue("1080x1920");
-  await page.getByRole("button", { name: "無限キャンバス" }).click();
+  await page.getByRole("button", { name: "キャンバス", exact: true }).click();
   const canvasBox = (await page.locator(".preview-window").first().boundingBox())!;
   expect(canvasBox.width / canvasBox.height).toBeCloseTo(1080 / 1920, 2);
 });

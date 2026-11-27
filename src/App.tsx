@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { ViewportPicker, ViewportForm, proportionalHeight } from "./ViewportPicker";
 import { GridZoom } from "./GridZoom";
 import { WorkspaceView, useViewState, SyncViewButton } from "./WorkspaceView";
@@ -56,7 +57,7 @@ import { Dialog } from "./Dialog";
 import { VariantForm, ExportForm, ResolutionForm } from "./Forms";
 import { AnchoredMarkEditor, rectangleOptions, type RectangleMode } from "./RectangleEditor";
 import { inspectAt, readView } from "./frame-api";
-import { colors, emptyView, letter, names } from "./model";
+import { colors, emptyView, letter, names, shapeKinds, toMarkSpace } from "./model";
 import type {
   Action,
   Config,
@@ -65,6 +66,8 @@ import type {
   Measure,
   PageView,
   Point,
+  Shape,
+  ShapeKind,
   Size,
   Tool,
   Variant,
@@ -73,7 +76,8 @@ type Modal =
   | { type: "export" | "keys" | "kanban" | "viewport" | "agent" }
   | { type: "variant"; variant: Variant | null; bulk?: boolean }
   | { type: "resolution"; mark: Mark; fromKanban?: boolean }
-  | { type: "mark"; mark: Mark; existing: boolean }
+  // `adding` keeps a shape tool armed for continuous drawing while the editor stays open.
+  | { type: "mark"; mark: Mark; existing: boolean; adding?: ShapeKind }
   | null;
 type AppProps = {
   config: Config;
@@ -115,6 +119,7 @@ function BoardApp({
     redo,
     canUndo,
     canRedo,
+    getLayoutEpoch,
     saved,
     agents,
     boundAgent,
@@ -122,6 +127,15 @@ function BoardApp({
     agentError,
     agentUpdates,
   } = useBoardHistory(storageKey, baseConfig);
+  const rawBoardRef = useRef(rawBoard);
+  rawBoardRef.current = rawBoard;
+  const [arranging, setArranging] = useState(false);
+  const [layoutNotice, setLayoutNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!layoutNotice) return;
+    const timer = window.setTimeout(() => setLayoutNotice(null), 6500);
+    return () => window.clearTimeout(timer);
+  }, [layoutNotice]);
   const [recommendations, setRecommendations] = useState<
     Record<string, { url: string; width: number }>
   >({});
@@ -217,6 +231,8 @@ function BoardApp({
     setAnnotate((value) => !value);
   }, []);
   const anchoredMark = modal?.type === "mark" ? modal.mark : null;
+  const adding = modal?.type === "mark" ? (modal.adding ?? null) : null;
+  const lastRightClick = useRef<{ at: number; x: number; y: number } | null>(null);
   const focus = normalizedView === "single";
   const selectedMark = visibleMarks.find(
     (m) => m.id === markId && (m.variant === null || m.variant === current.id),
@@ -303,6 +319,13 @@ function BoardApp({
     );
   }
   function choose(t: Tool) {
+    if (modal?.type === "mark") {
+      // The dock switches the figure being added while keeping the editor open.
+      const kind = shapeKinds.find((k) => k === t);
+      setHand(false);
+      setModal((old) => (old?.type === "mark" ? { ...old, adding: kind } : old));
+      return;
+    }
     setHand(false);
     setMarkId(null);
     setTool(t);
@@ -317,14 +340,35 @@ function BoardApp({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        modal ||
-        e.isComposing ||
-        e.repeat ||
-        (e.target instanceof Element &&
-          e.target.closest("input,textarea,select,[contenteditable=true]"))
-      )
+      const inInput =
+        e.target instanceof Element &&
+        !!e.target.closest("input,textarea,select,[contenteditable=true]");
+      if (modal?.type === "mark") {
+        if (e.isComposing || e.repeat || inInput) return;
+        const k = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && k === "z" && !e.shiftKey) {
+          if (modal.mark.extra?.length) {
+            e.preventDefault();
+            setModal((old) =>
+              old?.type === "mark"
+                ? { ...old, mark: { ...old.mark, extra: old.mark.extra?.slice(0, -1) } }
+                : old,
+            );
+          }
+          return;
+        }
+        if (e.altKey || e.metaKey || e.ctrlKey) return;
+        const shapeAction = shapeKinds.find(
+          (a) => config.shortcuts[a] && config.shortcuts[a] === k,
+        );
+        if (shapeAction) {
+          e.preventDefault();
+          setHand(false);
+          setModal((old) => (old?.type === "mark" ? { ...old, adding: shapeAction } : old));
+        }
         return;
+      }
+      if (modal || e.isComposing || e.repeat || inInput) return;
       const k = e.key.toLowerCase();
       if (e.metaKey || e.ctrlKey) {
         if (k === "z") {
@@ -403,6 +447,39 @@ function BoardApp({
     customFrame?: HTMLIFrameElement,
     customView?: PageView,
   ) {
+    if (adding && anchoredMark) {
+      const shape = shapeKinds.find((k) => k === kind);
+      const sameSurface =
+        surface === "canvas"
+          ? anchoredMark.surface === "canvas"
+          : anchoredMark.surface !== "canvas" && anchoredMark.variant === id;
+      if (!shape || !sameSurface) return;
+      let start = a,
+        end = b;
+      if (surface !== "canvas") {
+        // Preview overlays report the current view. Extra figures share the first figure's units.
+        const size =
+          id === null
+            ? { width: window.innerWidth, height: window.innerHeight }
+            : (customViewport ?? config.viewport);
+        const shown =
+          id === null ? pageView(window) : ((customViewport ? customView : views[id]) ?? emptyView);
+        start = toMarkSpace(anchoredMark, a, shown, size);
+        end = toMarkSpace(anchoredMark, b, shown, size);
+      }
+      setModal((old) =>
+        old?.type === "mark" && old.mark.id === anchoredMark.id
+          ? {
+              ...old,
+              mark: {
+                ...old.mark,
+                extra: [...(old.mark.extra ?? []), { kind: shape, start, end }],
+              },
+            }
+          : old,
+      );
+      return;
+    }
     if (id !== null) activate(id);
     setTool("select");
     setMarkId(null);
@@ -436,7 +513,11 @@ function BoardApp({
         undefined;
     }
     if (kind === "rectangle" && rectangleMode === "side") setInspector(true);
-    setModal({ type: "mark", mark, existing: false });
+    const initialDrawKind =
+      kind === "rectangle" && rectangleMode === "later"
+        ? undefined
+        : shapeKinds.find((k) => k === kind);
+    setModal({ type: "mark", mark, existing: false, adding: initialDrawKind });
     if (id === null) return;
     const frame = customFrame ?? frames.current.get(id);
     if (!frame) return;
@@ -476,21 +557,52 @@ function BoardApp({
     setMarkId(null);
     setFeedbackView(view);
   }
-  function updateGeometry(id: string, start: Point, end: Point) {
+  function updateGeometry(id: string, start: Point, end: Point, extra?: Shape[]) {
     const old = rawBoard.marks.find((m) => m.id === id);
     if (!old) return;
     const nextStatus = statusOf(old) === "sent" ? "todo" : old.status;
     dispatch(
-      { type: "updateMark", id, patch: { start, end, target: undefined, status: nextStatus } },
       {
         type: "updateMark",
         id,
-        patch: { start: old.start, end: old.end, target: old.target, status: old.status },
+        patch: { start, end, extra: extra ?? old.extra, target: undefined, status: nextStatus },
+      },
+      {
+        type: "updateMark",
+        id,
+        patch: {
+          start: old.start,
+          end: old.end,
+          extra: old.extra,
+          target: old.target,
+          status: old.status,
+        },
       },
     );
   }
   const outerDrawing =
     selfReview && annotate && !modal && !hand && tab === "notes" && tool === "rectangle";
+  const outerAdding = selfReview && !!adding && !!anchoredMark && isOuterMark(anchoredMark);
+  function disarm() {
+    if (modal?.type === "mark") return;
+    setMarkId(null);
+    setTool("select");
+  }
+  // Two quick right clicks leave (or re-enter) annotation mode without a trip to the switch.
+  function rightClick(e: ReactMouseEvent) {
+    if ((e.target as Element).closest("a,input,textarea,select,[contenteditable=true]")) return;
+    e.preventDefault();
+    if (modal) return;
+    const last = lastRightClick.current;
+    if (
+      last &&
+      e.timeStamp - last.at < 500 &&
+      Math.hypot(e.clientX - last.x, e.clientY - last.y) < 30
+    ) {
+      lastRightClick.current = null;
+      toggleAnnotate();
+    } else lastRightClick.current = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+  }
   const editingCanvas =
     modal?.type === "mark" && modal.mark.surface === "canvas" ? modal.mark : null;
   function editMark(mark: Mark) {
@@ -501,7 +613,12 @@ function BoardApp({
       setTab("notes");
     }
     setMarkId(mark.id);
-    setModal({ type: "mark", mark, existing: true });
+    setModal({
+      type: "mark",
+      mark,
+      existing: true,
+      adding: shapeKinds.find((k) => k === mark.kind),
+    });
   }
   const activeMeasure = measure?.id === current.id ? measure.value : null;
   const viewChange = (id: string, v: PageView) =>
@@ -562,11 +679,16 @@ function BoardApp({
       target,
       view: views[current.id],
     };
-    setModal({ type: "mark", mark, existing: false });
+    setModal({
+      type: "mark",
+      mark,
+      existing: false,
+      adding: shapeKinds.find((k) => k === mark.kind),
+    });
   }
   return (
     <div
-      className={"app-shell" + (outerDrawing ? " review-drawing" : "")}
+      className={"app-shell" + (outerDrawing || outerAdding ? " review-drawing" : "")}
       data-scope-component="Scope"
       data-scope-source="src/App.tsx"
     >
@@ -675,16 +797,16 @@ function BoardApp({
               )}
             </div>
           </div>
-          <section className="canvas-area" aria-label="比較キャンバス">
+          <section className="canvas-area" aria-label="比較キャンバス" onContextMenu={rightClick}>
             <div className="canvas-controls">
               <div className="layout-switch" aria-label="表示方法">
                 <button
                   aria-pressed={normalizedView === "canvas"}
-                  title="無限キャンバス"
+                  title="キャンバス"
                   onClick={() => showView("canvas")}
                 >
                   <Move />
-                  無限キャンバス
+                  キャンバス
                 </button>
                 <button aria-pressed={focus} title="単体表示" onClick={() => showView("single")}>
                   <Focus />
@@ -718,29 +840,58 @@ function BoardApp({
                       <button
                         type="button"
                         className="btn canvas-flow-btn"
-                        title="遷移構造に合わせて画面カードを自動で整列"
+                        disabled={arranging}
+                        title="遷移構造（リンクが無い場合はグリッド）に合わせて画面カードを自動整列"
                         onClick={() => {
-                          void detectFlowEdgesAsync(board.variants, frames.current).then(
-                            (edges) => {
+                          if (arranging) return;
+                          const startEpoch = getLayoutEpoch();
+                          setArranging(true);
+                          void detectFlowEdgesAsync(rawBoardRef.current.variants, frames.current)
+                            .then((edges) => {
                               setFlowEdges(edges);
-                              dispatch(
-                                {
-                                  type: "setCanvasPositions",
-                                  positions: autoFlowLayout(
-                                    rawBoard.variants,
-                                    edges,
-                                    config.viewport,
-                                  ),
-                                },
-                                { type: "replaceBoard", board: rawBoard },
+                              if (getLayoutEpoch() !== startEpoch) return;
+                              const latest = rawBoardRef.current;
+                              const prevPositions = latest.canvasPositions ?? null;
+                              const nextPositions = autoFlowLayout(
+                                latest.variants,
+                                edges,
+                                config.viewport,
                               );
-                            },
-                          );
+                              dispatch(
+                                { type: "setCanvasPositions", positions: nextPositions },
+                                { type: "setCanvasPositions", positions: prevPositions },
+                              );
+                              setLayoutNotice(
+                                edges.length
+                                  ? "遷移構造に合わせて自動整列しました"
+                                  : "グリッド状に自動整列しました",
+                              );
+                            })
+                            .finally(() => setArranging(false));
                         }}
                       >
                         <LayoutGrid size={15} />
-                        自動整列
+                        {arranging ? "整列中…" : "自動整列"}
                       </button>
+                      {rawBoard.canvasPositions && (
+                        <button
+                          type="button"
+                          className="btn canvas-flow-btn"
+                          title="カードの配置を初期状態に戻す"
+                          onClick={() => {
+                            const prevPositions = rawBoardRef.current.canvasPositions ?? null;
+                            if (!prevPositions) return;
+                            dispatch(
+                              { type: "setCanvasPositions", positions: null },
+                              { type: "setCanvasPositions", positions: prevPositions },
+                            );
+                            setLayoutNotice("初期配置に戻しました");
+                          }}
+                        >
+                          <RotateCcw size={14} />
+                          初期配置に戻す
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn canvas-flow-btn"
@@ -766,6 +917,11 @@ function BoardApp({
                 role="switch"
                 aria-checked={annotate}
                 aria-label="注釈モード"
+                title={
+                  "注釈モードを切り替え（右クリック 2 回" +
+                  (config.shortcuts.toggle ? " / " + config.shortcuts.toggle.toUpperCase() : "") +
+                  "）"
+                }
                 onClick={toggleAnnotate}
               >
                 <span className="switch-track">
@@ -882,7 +1038,14 @@ function BoardApp({
                           ? [anchoredMark]
                           : [],
                       )}
-                    tool={tool}
+                    tool={
+                      adding
+                        ? anchoredMark?.variant === current.id &&
+                          sameSize(anchoredMark.viewport ?? config.viewport, device.size)
+                          ? adding
+                          : "select"
+                        : tool
+                    }
                     color={color}
                     view={responsiveViews[device.id] ?? emptyView}
                     selected={
@@ -901,10 +1064,7 @@ function BoardApp({
                     toggleKey={config.shortcuts.toggle}
                     onToggle={toggleAnnotate}
                     onSelect={setMarkId}
-                    onDisarm={() => {
-                      setMarkId(null);
-                      setTool("select");
-                    }}
+                    onDisarm={disarm}
                     onInspect={(p) => {
                       setActiveDevice(device.id);
                       void inspect(
@@ -927,7 +1087,14 @@ function BoardApp({
                         responsiveViews[device.id],
                       );
                     }}
-                    onEditMark={(mark) => setModal({ type: "mark", mark, existing: true })}
+                    onEditMark={(mark) =>
+                      setModal({
+                        type: "mark",
+                        mark,
+                        existing: true,
+                        adding: shapeKinds.find((k) => k === mark.kind),
+                      })
+                    }
                     onGeometry={updateGeometry}
                     onActivate={() => setActiveDevice(device.id)}
                     onFocus={() => {
@@ -968,7 +1135,7 @@ function BoardApp({
                 flowEdges={showFlowLines ? flowEdges : []}
                 ink={{
                   enabled: (annotate && tab === "notes") || !!editingCanvas,
-                  tool,
+                  tool: adding ? (editingCanvas ? adding : "select") : tool,
                   color,
                   selected: editingCanvas
                     ? editingCanvas.kind === "rectangle" || editingCanvas.kind === "ellipse"
@@ -981,7 +1148,7 @@ function BoardApp({
                   editing: editingCanvas,
                   nextNumber: Math.max(0, ...board.marks.map((m) => m.num)) + 1,
                   onCreate: (kind, a, b) => create(null, kind, a, b, "canvas"),
-                  onDisarm: () => choose("select"),
+                  onDisarm: () => (modal?.type === "mark" ? undefined : choose("select")),
                   onSelect: setMarkId,
                   onGeometry: updateGeometry,
                   onEditMark: editMark,
@@ -999,13 +1166,14 @@ function BoardApp({
                   setTool("select");
                 }}
                 onPlace={(id, at) => {
+                  const prevPositions = rawBoard.canvasPositions ?? null;
                   const basePositions =
                     rawBoard.canvasPositions ??
                     initialPositions ??
                     (flowLayout ? flowPositions(rawBoard.variants, config.viewport) : {});
                   dispatch(
                     { type: "setCanvasPosition", id, at, basePositions },
-                    { type: "replaceBoard", board: rawBoard },
+                    { type: "setCanvasPositions", positions: prevPositions },
                   );
                 }}
               >
@@ -1021,7 +1189,7 @@ function BoardApp({
                     marks={visibleMarks
                       .filter((m) => m.variant === v.id && m.id !== anchoredMark?.id)
                       .concat(anchoredMark?.variant === v.id ? [anchoredMark] : [])}
-                    tool={tool}
+                    tool={adding ? (anchoredMark?.variant === v.id ? adding : "select") : tool}
                     color={color}
                     view={views[v.id] ?? emptyView}
                     selected={
@@ -1036,13 +1204,17 @@ function BoardApp({
                     toggleKey={config.shortcuts.toggle}
                     onToggle={toggleAnnotate}
                     onSelect={setMarkId}
-                    onDisarm={() => {
-                      setMarkId(null);
-                      setTool("select");
-                    }}
+                    onDisarm={disarm}
                     onInspect={(p) => void inspect(v.id, p)}
                     onCreate={(kind, a, b) => create(v.id, kind, a, b)}
-                    onEditMark={(mark) => setModal({ type: "mark", mark, existing: true })}
+                    onEditMark={(mark) =>
+                      setModal({
+                        type: "mark",
+                        mark,
+                        existing: true,
+                        adding: shapeKinds.find((k) => k === mark.kind),
+                      })
+                    }
                     onGeometry={updateGeometry}
                     onActivate={() => activate(v.id)}
                     onFocus={() => {
@@ -1082,8 +1254,33 @@ function BoardApp({
                 )}
               </BoardStage>
             )}
+            {layoutNotice && (
+              <div className="layout-toast" role="status">
+                <span>{layoutNotice}</span>
+                {canUndo && (
+                  <button
+                    type="button"
+                    className="layout-toast-undo"
+                    onClick={() => {
+                      undo();
+                      setLayoutNotice(null);
+                    }}
+                  >
+                    元に戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="layout-toast-close"
+                  aria-label="通知を閉じる"
+                  onClick={() => setLayoutNotice(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <DrawingTools
-              activeTool={annotate && !hand && tab === "notes" ? tool : null}
+              activeTool={adding ?? (annotate && !hand && tab === "notes" ? tool : null)}
               shortcuts={config.shortcuts}
               choose={choose}
               color={color}
@@ -1140,17 +1337,26 @@ function BoardApp({
       </footer>
       {selfReview && (annotate || (anchoredMark && isOuterMark(anchoredMark))) && (
         <WorkspaceRectangles
-          armed={outerDrawing}
+          armed={outerDrawing || outerAdding}
+          kind={outerAdding && adding ? adding : undefined}
+          outerOnly={outerAdding}
           marks={visibleMarks
             .filter((m) => isOuterMark(m) && m.id !== anchoredMark?.id)
             .concat(anchoredMark && isOuterMark(anchoredMark) ? [anchoredMark] : [])}
           selected={anchoredMark && isOuterMark(anchoredMark) ? anchoredMark.id : markId}
           color={color}
           nextNumber={Math.max(0, ...board.marks.map((m) => m.num)) + 1}
-          onDraw={(id, a, b) => create(id, "rectangle", a, b)}
-          onDisarm={() => choose("select")}
+          onDraw={(id, a, b) => create(id, adding ?? "rectangle", a, b)}
+          onDisarm={() => (modal?.type === "mark" ? undefined : choose("select"))}
           onSelect={setMarkId}
-          onEdit={(mark) => setModal({ type: "mark", mark, existing: true })}
+          onEdit={(mark) =>
+            setModal({
+              type: "mark",
+              mark,
+              existing: true,
+              adding: shapeKinds.find((k) => k === mark.kind),
+            })
+          }
           onGeometry={updateGeometry}
         />
       )}
@@ -1184,6 +1390,10 @@ function BoardApp({
               <kbd>Ctrl / ⌘ + (Shift) Z</kbd>
             </div>
             <div>
+              <span>注釈モードを切り替え（マウス）</span>
+              <kbd>右クリック × 2</kbd>
+            </div>
+            <div>
               <span>選択した注釈を削除</span>
               <kbd>Delete / Backspace</kbd>
             </div>
@@ -1203,24 +1413,43 @@ function BoardApp({
           }
           mark={modal.mark}
           existing={modal.existing}
+          drawKind={modal.adding ?? null}
+          onDrawKindChange={(kind) => {
+            setHand(false);
+            setModal((old) => (old?.type === "mark" ? { ...old, adding: kind ?? undefined } : old));
+          }}
           onClose={() => setModal(null)}
+          onRemoveShape={(index) =>
+            setModal((old) =>
+              old?.type === "mark"
+                ? {
+                    ...old,
+                    mark: { ...old.mark, extra: old.mark.extra?.filter((_, i) => i !== index) },
+                  }
+                : old,
+            )
+          }
           onSave={(m) => {
             const old = rawBoard.marks.find((note) => note.id === m.id);
             if (old) {
+              const extra = m.extra?.length ? m.extra : undefined;
               const nextStatus =
-                statusOf(old) === "sent" && (old.body !== m.body || old.color !== m.color)
+                statusOf(old) === "sent" &&
+                (old.body !== m.body ||
+                  old.color !== m.color ||
+                  JSON.stringify(old.extra ?? []) !== JSON.stringify(extra ?? []))
                   ? "todo"
                   : old.status;
               dispatch(
                 {
                   type: "updateMark",
                   id: m.id,
-                  patch: { body: m.body, color: m.color, status: nextStatus },
+                  patch: { body: m.body, color: m.color, extra, status: nextStatus },
                 },
                 {
                   type: "updateMark",
                   id: m.id,
-                  patch: { body: old.body, color: old.color, status: old.status },
+                  patch: { body: old.body, color: old.color, extra: old.extra, status: old.status },
                 },
               );
             } else if (
