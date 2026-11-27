@@ -163,7 +163,7 @@ test("add a candidate, focus it, restore grid, and fit a narrow screen", async (
   await page.getByRole("button", { name: "追加", exact: true }).click();
   await page.getByRole("button", { name: "単体", exact: true }).click();
   await expect(page.locator(".tile .candidate-title")).toHaveText(/Header test/);
-  await page.getByRole("button", { name: "グリッド", exact: true }).click();
+  await page.getByRole("button", { name: "無限キャンバス", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".tile")).toHaveCount(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
@@ -311,7 +311,7 @@ test("review the current Scope board, interact with it, and export its rendered 
   await inner.getByRole("switch", { name: "注釈モード" }).click();
   await inner.frameLocator("iframe").first().getByRole("button", { name: "1 増やす" }).click();
   await expect(inner.frameLocator("iframe").first().locator("output")).toHaveText("1");
-  await inner.getByRole("button", { name: "グリッド", exact: true }).press("m");
+  await inner.getByRole("button", { name: "無限キャンバス", exact: true }).press("m");
   await expect(inner.getByRole("switch", { name: "注釈モード" })).toHaveAttribute(
     "aria-checked",
     "true",
@@ -533,6 +533,98 @@ test("accidental clicks disarm tools; comments remain sharp, support multiline s
   await expect(page.locator(".note-card")).toHaveCount(1);
 });
 
+test("arrow, ellipse, and text tools open the sharp anchored editor without blurring the background", async ({
+  page,
+}) => {
+  await page.goto("/?review=scope");
+  const layer = page.locator(".overlay").first();
+  const area = (await layer.boundingBox())!;
+
+  async function expectNoOverlap(
+    target: { x: number; y: number; width: number; height: number },
+    card: { x: number; y: number; width: number; height: number },
+  ) {
+    expect(
+      target.x + target.width <= card.x ||
+        card.x + card.width <= target.x ||
+        target.y + target.height <= card.y ||
+        card.y + card.height <= target.y,
+    ).toBe(true);
+  }
+
+  // Arrow
+  await page.getByRole("button", { name: "矢印ツール" }).click();
+  await page.mouse.move(area.x + area.width * 0.2, area.y + area.height * 0.25);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.42, area.y + area.height * 0.42, { steps: 6 });
+  await page.mouse.up();
+  const arrowDialog = page.getByRole("dialog", { name: /矢印 #1/ });
+  await expect(arrowDialog).toBeVisible();
+  await expect(arrowDialog).toHaveAttribute("data-layout", "edge");
+  expect(
+    await arrowDialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter),
+  ).toBe("none");
+  await expect(layer.locator(".arrow-layer line")).toBeVisible();
+  await expect(layer.locator(".comment-bubble")).toHaveCount(0);
+  await expectNoOverlap(
+    (await layer.locator(".arrow-layer line").boundingBox())!,
+    (await arrowDialog.boundingBox())!,
+  );
+  await arrowDialog.getByRole("textbox", { name: "フィードバック" }).fill("矢印の向きを確認");
+  await arrowDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(arrowDialog).toHaveCount(0);
+  await expect(page.locator(".note-card").filter({ hasText: "矢印の向きを確認" })).toBeVisible();
+
+  // Ellipse
+  await page.getByRole("button", { name: "楕円ツール" }).click();
+  await page.mouse.move(area.x + area.width * 0.52, area.y + area.height * 0.24);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.72, area.y + area.height * 0.48, { steps: 6 });
+  await page.mouse.up();
+  const ellipseDialog = page.getByRole("dialog", { name: /楕円 #2/ });
+  const ellipse = layer.locator(".shape.ellipse");
+  await expect(ellipseDialog).toBeVisible();
+  await expect(ellipseDialog).toHaveAttribute("data-layout", "edge");
+  expect(
+    await ellipseDialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter),
+  ).toBe("none");
+  await expect(ellipse).toBeVisible();
+  await expect(ellipseDialog.locator(".rect-heading code")).toContainText("px");
+  await expect(layer.locator(".comment-bubble")).toHaveCount(0);
+  await expectNoOverlap((await ellipse.boundingBox())!, (await ellipseDialog.boundingBox())!);
+  await ellipseDialog.getByRole("textbox", { name: "フィードバック" }).fill("丸で囲った箇所を調整");
+  await ellipseDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(ellipseDialog).toHaveCount(0);
+  await expect(layer.locator(".comment-bubble")).toHaveCount(0);
+
+  // Text
+  await page.getByRole("button", { name: "テキストツール" }).click();
+  await layer.click({ position: { x: area.width * 0.28, y: area.height * 0.68 } });
+  const textDialog = page.getByRole("dialog", { name: /テキスト #3/ });
+  const textLabel = layer.locator(".canvas-text");
+  await expect(textDialog).toBeVisible();
+  await expect(textDialog).toHaveAttribute("data-layout", "edge");
+  expect(await textDialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(
+    "none",
+  );
+  await expect(textLabel).toBeVisible();
+  await expect(layer.locator(".comment-bubble")).toHaveCount(0);
+  await expect(textDialog.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await expectNoOverlap((await textLabel.boundingBox())!, (await textDialog.boundingBox())!);
+  await textDialog.getByRole("textbox", { name: "フィードバック" }).fill("見出しを短く");
+  await textDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(textDialog).toHaveCount(0);
+  await expect(textLabel).toHaveText("見出しを短く");
+
+  // Re-editing an existing ellipse from its pin also stays sharp and unblurred
+  await layer.locator(".mark-pin", { hasText: "2" }).click();
+  await expect(ellipseDialog).toBeVisible();
+  expect(
+    await ellipseDialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter),
+  ).toBe("none");
+  await ellipseDialog.getByRole("button", { name: "キャンセル" }).click();
+});
+
 test("infinite canvas pans, zooms, moves a live candidate, and draws in its original viewport", async ({
   page,
 }, info) => {
@@ -598,7 +690,7 @@ test("infinite canvas pans, zooms, moves a live candidate, and draws in its orig
     "true",
   );
   await page.screenshot({ path: info.outputPath("infinite-canvas.png") });
-  await page.getByRole("button", { name: "グリッド", exact: true }).click();
+  await page.getByRole("button", { name: "単体", exact: true }).click();
   await expect(live.locator("output")).toHaveText("1");
   await page.reload();
   await free.click();

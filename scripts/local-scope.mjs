@@ -50,7 +50,10 @@ if (command === "publish") {
     if (error.code !== "ENOENT") throw error;
     await publish();
   }
-  const bridge = createAgentBridge({ rootDir: join(runtime, "handoff") });
+  const bridge = createAgentBridge({
+    rootDir: join(runtime, "handoff"),
+    boardsDir: join(runtime, "boards", "review"),
+  });
   const server = await preview({
     configFile: false,
     envDir: false,
@@ -70,6 +73,7 @@ if (command === "publish") {
           server.middlewares.use((req, res, next) => {
             void bridge.middleware(req, res, next);
           });
+          bridge.attachWebSocket(server.httpServer);
           server.middlewares.use(async (req, _res, next) => {
             try {
               const url = new URL(req.url ?? "/", "http://127.0.0.1");

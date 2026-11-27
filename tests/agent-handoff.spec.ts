@@ -264,3 +264,25 @@ test("connects PTY TUI wrapper, dispatches export, reads via MCP and updates Kan
     }
   }
 });
+
+test("opening more than 6 Scope tabs shares one SSE leader and never stalls new pages", async ({
+  context,
+}) => {
+  const tabs = [];
+  try {
+    for (let i = 0; i < 7; i++) {
+      const tab = await context.newPage();
+      tabs.push(tab);
+      await tab.goto("/");
+      await expect(tab.locator(".candidate").first()).toBeVisible();
+    }
+    const extra = await context.newPage();
+    tabs.push(extra);
+    const started = Date.now();
+    await extra.goto("/?review=canvas-toolbar");
+    await expect(extra.locator(".candidate")).toHaveCount(4, { timeout: 5000 });
+    expect(Date.now() - started).toBeLessThan(5000);
+  } finally {
+    for (const tab of tabs) await tab.close();
+  }
+});

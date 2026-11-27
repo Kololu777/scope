@@ -15,7 +15,8 @@ export type Workspace = {
   updatedAt?: string;
   selfReview?: boolean;
   custom?: boolean;
-  defaultView?: "grid" | "single" | "canvas";
+  defaultView?: "canvas" | "single";
+  flowLayout?: boolean;
 };
 export type LocalWorkspace = {
   id: string;
@@ -148,7 +149,13 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
     items.push({
       id: w.id,
       custom: true,
-      defaultView: w.defaultView ?? (variants.length > 1 ? "canvas" : undefined),
+      defaultView:
+        w.defaultView === "single"
+          ? "single"
+          : w.defaultView === "canvas" || variants.length > 1
+            ? "canvas"
+            : undefined,
+      flowLayout: customRoutes.length > 1,
       genre: normalizeGenre(w.genre),
       createdAt: w.createdAt,
       updatedAt: w.updatedAt,

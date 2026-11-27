@@ -18,7 +18,6 @@ import {
   Code2,
   Focus,
   GitBranch,
-  Grid2X2,
   Keyboard,
   Layers2,
   LayoutGrid,
@@ -50,29 +49,16 @@ import {
   sameSize,
   saveDefaultDevices,
 } from "./responsive";
-import {
-  applyAgentUpdates,
-  folderName,
-  useAgentBridge,
-  type AgentStatusUpdate,
-} from "./agentBridge";
-import {
-  statusOf,
-  isOuterMark,
-  inFeedbackView,
-  moveKanbanCard,
-  type FeedbackView,
-  type WorkStatus,
-} from "./model";
+import { folderName } from "./agentBridge";
+import { statusOf, isOuterMark, inFeedbackView, type FeedbackView, type WorkStatus } from "./model";
 import { Preview } from "./Preview";
 import { Dialog } from "./Dialog";
-import { MarkForm, VariantForm, ExportForm, ResolutionForm } from "./Forms";
+import { VariantForm, ExportForm, ResolutionForm } from "./Forms";
 import { AnchoredMarkEditor, rectangleOptions, type RectangleMode } from "./RectangleEditor";
 import { inspectAt, readView } from "./frame-api";
 import { colors, emptyView, letter, names } from "./model";
 import type {
   Action,
-  Board,
   Config,
   Kind,
   Mark,
@@ -94,6 +80,7 @@ type AppProps = {
   selfReview: boolean;
   customId?: string;
   defaultView?: BoardView;
+  flowLayout?: boolean;
   initialPositions?: Record<string, Point>;
   keyTrial?: string;
   rectangleMode?: RectangleMode;
@@ -115,21 +102,35 @@ function BoardApp({
   selfReview,
   customId,
   defaultView,
+  flowLayout = false,
   initialPositions,
   rectangleMode = "edge",
   trial = false,
   storageKey,
 }: AppProps & { storageKey: string }) {
-  const { history, update: setHistory, saved } = useBoardHistory(storageKey, baseConfig);
+  const {
+    board: rawBoard,
+    dispatch,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+    saved,
+    agents,
+    boundAgent,
+    bindAgent: bindToAgent,
+    agentError,
+    agentUpdates,
+  } = useBoardHistory(storageKey, baseConfig);
   const [recommendations, setRecommendations] = useState<
     Record<string, { url: string; width: number }>
   >({});
-  const widths = history.current.variants.map((v) =>
+  const widths = rawBoard.variants.map((v) =>
     recommendations[v.id]?.url === v.url ? recommendations[v.id].width : 0,
   );
   const automatic = widths.every(Boolean) ? Math.max(...widths) : baseConfig.viewport.width;
-  const width = history.current.previewWidth ?? automatic;
-  const height = history.current.previewHeight ?? proportionalHeight(width, baseConfig.viewport);
+  const width = rawBoard.previewWidth ?? automatic;
+  const height = rawBoard.previewHeight ?? proportionalHeight(width, baseConfig.viewport);
   const config = useMemo(
     () => ({ ...baseConfig, viewport: { width, height } }),
     [baseConfig, width, height],
@@ -137,14 +138,14 @@ function BoardApp({
   const board = useMemo(
     () =>
       width === baseConfig.viewport.width && height === baseConfig.viewport.height
-        ? history.current
+        ? rawBoard
         : {
-            ...history.current,
-            marks: history.current.marks.map((m) =>
+            ...rawBoard,
+            marks: rawBoard.marks.map((m) =>
               m.variant !== null && !m.viewport ? { ...m, viewport: baseConfig.viewport } : m,
             ),
           },
-    [history.current, width, height, baseConfig],
+    [rawBoard, width, height, baseConfig],
   );
   const [displayScale, setDisplayScale] = useViewState<number | null>("grid.scale", null),
     [actualScale, setActualScale] = useState(1);
@@ -158,7 +159,10 @@ function BoardApp({
   const [tool, setTool] = useViewState<Tool>("tool", "select"),
     [annotate, setAnnotate] = useViewState("annotate", true),
     [tab, setTab] = useViewState<"notes" | "layout">("tab", "notes");
-  const [view, setView] = useViewState<BoardView>("view", defaultView ?? "grid"),
+  const [view, setView] = useViewState<BoardView>(
+      "view",
+      defaultView ?? (baseConfig.variants.length === 1 ? "single" : "canvas"),
+    ),
     [responsiveCanvas, setResponsiveCanvas] = useViewState("canvas.responsive", false),
     [showFlowLines, setShowFlowLines] = useViewState("canvas.flowLines", true),
     [flowEdges, setFlowEdges] = useState<FlowEdge[]>([]),
@@ -179,48 +183,29 @@ function BoardApp({
   const differsFromDefault =
     activeResponsiveIds.length !== defaultDeviceIds.length ||
     activeResponsiveIds.some((id, i) => id !== defaultDeviceIds[i]);
-  const normalizedView: BoardView =
-    view === "grid" || view === "single" || view === "canvas" ? view : "canvas";
+  const normalizedView: BoardView = view === "single" ? "single" : "canvas";
   const isResponsiveCanvas = normalizedView === "canvas" && responsiveCanvas;
   const [incoming, setIncoming] = useState<FeedbackResolution[]>([]);
   useEffect(() => watchReleasedFeedback(setIncoming), []);
   useEffect(() => {
     if (modal || !incoming.length) return;
-    const reconcile = (b: Board) =>
-      reconcileFeedback(b, storageKey, baseConfig.viewport, incoming, baseConfig.project);
-    setHistory((h) => {
-      const current = reconcile(h.current);
-      return current === h.current
-        ? h
-        : { current, past: h.past.map(reconcile), future: h.future.map(reconcile) };
-    });
-  }, [incoming, modal, storageKey, baseConfig.viewport, baseConfig.project, setHistory]);
-  const [agentUpdates, setAgentUpdates] = useState<AgentStatusUpdate[]>([]);
-  const handleAgentUpdates = useCallback((updates: AgentStatusUpdate[]) => {
-    setAgentUpdates((prev) => {
-      const seen = new Set(prev.map((u) => u.id));
-      const added = updates.filter((u) => u?.id && !seen.has(u.id));
-      return added.length ? [...prev, ...added] : prev;
-    });
-  }, []);
-  const {
-    agents,
-    boundAgent,
-    bind: bindToAgent,
-    error: agentError,
-  } = useAgentBridge(storageKey, handleAgentUpdates);
+    const reconciled = reconcileFeedback(
+      rawBoard,
+      storageKey,
+      baseConfig.viewport,
+      incoming,
+      baseConfig.project,
+    );
+    if (reconciled !== rawBoard) dispatch({ type: "replaceBoard", board: reconciled });
+  }, [incoming, modal, rawBoard, storageKey, baseConfig.viewport, baseConfig.project, dispatch]);
   const editingModal =
     modal?.type === "mark" || modal?.type === "resolution" || modal?.type === "variant";
   useEffect(() => {
     if (editingModal || !agentUpdates.length) return;
-    const apply = (b: Board) => applyAgentUpdates(b, agentUpdates);
-    setHistory((h) => {
-      const next = apply(h.current);
-      return next === h.current
-        ? h
-        : { current: next, past: h.past.map(apply), future: h.future.map(apply) };
-    });
-  }, [agentUpdates, editingModal, setHistory]);
+    const applied = new Set(rawBoard.appliedAgentUpdates ?? []);
+    const pending = agentUpdates.filter((u) => u?.id && !applied.has(u.id));
+    if (pending.length) dispatch({ type: "applyAgentUpdates", updates: pending });
+  }, [agentUpdates, editingModal, rawBoard.appliedAgentUpdates, dispatch]);
   const [hand, setHand] = useViewState("hand", false);
   function showView(next: BoardView) {
     setHand(false);
@@ -231,11 +216,7 @@ function BoardApp({
     setMarkId(null);
     setAnnotate((value) => !value);
   }, []);
-  const anchoredMark =
-    modal?.type === "mark" && (modal.mark.kind === "rectangle" || modal.mark.kind === "comment")
-      ? modal.mark
-      : null;
-  const Editor = anchoredMark ? AnchoredMarkEditor : MarkForm;
+  const anchoredMark = modal?.type === "mark" ? modal.mark : null;
   const focus = normalizedView === "single";
   const selectedMark = visibleMarks.find(
     (m) => m.id === markId && (m.variant === null || m.variant === current.id),
@@ -270,55 +251,25 @@ function BoardApp({
       window.clearTimeout(t2);
     };
   }, [normalizedView, responsiveCanvas, showFlowLines, flowScanTick, rescanFlowEdges]);
-  const change = useCallback(
-    (updater: (b: Board) => Board) =>
-      setHistory((h) => {
-        const current = updater(h.current);
-        return current === h.current
-          ? h
-          : {
-              past: [...h.past.slice(-59), h.current],
-              current: { ...current, updatedAt: new Date().toISOString() },
-              future: [],
-            };
-      }),
-    [setHistory],
-  );
   const deleteMark = useCallback(
     (id: string) => {
-      change((b) => ({ ...b, marks: b.marks.filter((m) => m.id !== id) }));
+      const index = rawBoard.marks.findIndex((m) => m.id === id);
+      const existing = index >= 0 ? rawBoard.marks[index] : undefined;
+      if (existing)
+        dispatch({ type: "deleteMark", id }, { type: "restoreMark", mark: existing, index });
       setMarkId((value) => (value === id ? null : value));
     },
-    [change],
-  );
-  const undo = useCallback(
-    () =>
-      setHistory((h) =>
-        h.past.length
-          ? {
-              past: h.past.slice(0, -1),
-              current: { ...h.past.at(-1)!, updatedAt: new Date().toISOString() },
-              future: [h.current, ...h.future],
-            }
-          : h,
-      ),
-    [setHistory],
-  );
-  const redo = useCallback(
-    () =>
-      setHistory((h) =>
-        h.future.length
-          ? {
-              past: [...h.past, h.current],
-              current: { ...h.future[0], updatedAt: new Date().toISOString() },
-              future: h.future.slice(1),
-            }
-          : h,
-      ),
-    [setHistory],
+    [rawBoard.marks, dispatch],
   );
   function setViewport(width?: number, height?: number) {
-    change((b) => ({ ...b, previewWidth: width, previewHeight: height }));
+    dispatch(
+      { type: "setViewport", previewWidth: width, previewHeight: height },
+      {
+        type: "setViewport",
+        previewWidth: rawBoard.previewWidth,
+        previewHeight: rawBoard.previewHeight,
+      },
+    );
     setDisplayScale(null);
     measureToken.current++;
     setMeasure(null);
@@ -330,17 +281,26 @@ function BoardApp({
     if (exists && currentIds.length <= 1) return;
     const nextSet = new Set(exists ? currentIds.filter((x) => x !== id) : [...currentIds, id]);
     const nextIds = catalogDevices.filter((d) => nextSet.has(d.id)).map((d) => d.id);
-    change((b) => ({ ...b, responsiveDevices: nextIds }));
+    dispatch(
+      { type: "setResponsiveDevices", responsiveDevices: nextIds },
+      { type: "setResponsiveDevices", responsiveDevices: rawBoard.responsiveDevices },
+    );
   }
   function saveAsDefaultDevices() {
     saveDefaultDevices(activeResponsiveIds);
     setDefaultDeviceTick((n) => n + 1);
-    change((b) => ({ ...b, responsiveDevices: undefined }));
+    dispatch(
+      { type: "setResponsiveDevices", responsiveDevices: undefined },
+      { type: "setResponsiveDevices", responsiveDevices: rawBoard.responsiveDevices },
+    );
     setSavedDefaultMsg(true);
   }
   function resetBoardDevices() {
     setSavedDefaultMsg(false);
-    change((b) => ({ ...b, responsiveDevices: undefined }));
+    dispatch(
+      { type: "setResponsiveDevices", responsiveDevices: undefined },
+      { type: "setResponsiveDevices", responsiveDevices: rawBoard.responsiveDevices },
+    );
   }
   function choose(t: Tool) {
     setHand(false);
@@ -500,30 +460,34 @@ function BoardApp({
     );
   }
   function prefer(id: string | null) {
-    change((b) => ({ ...b, preferred: b.preferred === id ? null : id }));
+    const next = rawBoard.preferred === id ? null : id;
+    dispatch(
+      { type: "setPreferred", preferred: next },
+      { type: "setPreferred", preferred: rawBoard.preferred },
+    );
   }
   function moveFeedback(mark: Mark, status: WorkStatus, before: string | null = null) {
-    change((b) => moveKanbanCard(b, mark.id, status, before));
+    dispatch(
+      { type: "moveKanban", id: mark.id, status, beforeId: before },
+      { type: "replaceBoard", board: rawBoard },
+    );
   }
   function filterFeedback(view: FeedbackView) {
     setMarkId(null);
     setFeedbackView(view);
   }
   function updateGeometry(id: string, start: Point, end: Point) {
-    change((b) => ({
-      ...b,
-      marks: b.marks.map((m) =>
-        m.id === id
-          ? {
-              ...m,
-              start,
-              end,
-              target: undefined,
-              status: statusOf(m) === "sent" ? "todo" : m.status,
-            }
-          : m,
-      ),
-    }));
+    const old = rawBoard.marks.find((m) => m.id === id);
+    if (!old) return;
+    const nextStatus = statusOf(old) === "sent" ? "todo" : old.status;
+    dispatch(
+      { type: "updateMark", id, patch: { start, end, target: undefined, status: nextStatus } },
+      {
+        type: "updateMark",
+        id,
+        patch: { start: old.start, end: old.end, target: old.target, status: old.status },
+      },
+    );
   }
   const outerDrawing =
     selfReview && annotate && !modal && !hand && tab === "notes" && tool === "rectangle";
@@ -548,42 +512,30 @@ function BoardApp({
         : { ...old, [id]: v };
     });
   function updateVariant(v: Variant) {
-    change((b) => {
-      const old = b.variants.find((candidate) => candidate.id === v.id);
-      return {
-        ...b,
-        variants: old
-          ? b.variants.map((item) => (item.id === v.id ? v : item))
-          : [...b.variants, v],
-        marks: old && old.url !== v.url ? b.marks.filter((m) => m.variant !== v.id) : b.marks,
-      };
-    });
+    dispatch({ type: "upsertVariant", variant: v }, { type: "replaceBoard", board: rawBoard });
     activate(v.id);
     setModal(null);
   }
   function addManyVariants(items: Variant[], openCanvas: boolean) {
     if (!items.length) return;
-    change((b) => {
-      const nextVariants = [...b.variants, ...items];
-      const positions =
-        b.variants.length === 1 && !b.canvasPositions
-          ? autoFlowLayout(
-              nextVariants,
-              items.map((item) => ({
-                id: b.variants[0].id + "->" + item.id,
-                from: b.variants[0].id,
-                to: item.id,
-                label: "",
-              })),
-              config.viewport,
-            )
-          : flowPositions(nextVariants, config.viewport, b.canvasPositions);
-      return {
-        ...b,
-        variants: nextVariants,
-        canvasPositions: positions,
-      };
-    });
+    const nextVariants = [...rawBoard.variants, ...items];
+    const positions =
+      rawBoard.variants.length === 1 && !rawBoard.canvasPositions
+        ? autoFlowLayout(
+            nextVariants,
+            items.map((item) => ({
+              id: rawBoard.variants[0].id + "->" + item.id,
+              from: rawBoard.variants[0].id,
+              to: item.id,
+              label: "",
+            })),
+            config.viewport,
+          )
+        : flowPositions(nextVariants, config.viewport, rawBoard.canvasPositions);
+    dispatch(
+      { type: "addVariants", variants: items, canvasPositions: positions },
+      { type: "replaceBoard", board: rawBoard },
+    );
     activate(items[0].id);
     setFlowScanTick((n) => n + 1);
     if (openCanvas) {
@@ -727,24 +679,16 @@ function BoardApp({
             <div className="canvas-controls">
               <div className="layout-switch" aria-label="表示方法">
                 <button
-                  aria-pressed={normalizedView === "grid"}
-                  title="グリッド表示"
-                  onClick={() => showView("grid")}
-                >
-                  <Grid2X2 />
-                  グリッド
-                </button>
-                <button aria-pressed={focus} title="単体表示" onClick={() => showView("single")}>
-                  <Focus />
-                  単体
-                </button>
-                <button
                   aria-pressed={normalizedView === "canvas"}
                   title="無限キャンバス"
                   onClick={() => showView("canvas")}
                 >
                   <Move />
                   無限キャンバス
+                </button>
+                <button aria-pressed={focus} title="単体表示" onClick={() => showView("single")}>
+                  <Focus />
+                  単体
                 </button>
               </div>
               {normalizedView === "canvas" && (
@@ -779,10 +723,17 @@ function BoardApp({
                           void detectFlowEdgesAsync(board.variants, frames.current).then(
                             (edges) => {
                               setFlowEdges(edges);
-                              change((b) => ({
-                                ...b,
-                                canvasPositions: autoFlowLayout(b.variants, edges, config.viewport),
-                              }));
+                              dispatch(
+                                {
+                                  type: "setCanvasPositions",
+                                  positions: autoFlowLayout(
+                                    rawBoard.variants,
+                                    edges,
+                                    config.viewport,
+                                  ),
+                                },
+                                { type: "replaceBoard", board: rawBoard },
+                              );
                             },
                           );
                         }}
@@ -823,7 +774,7 @@ function BoardApp({
                 注釈モード
               </button>
             </div>
-            {(focus || (isResponsiveCanvas && board.variants.length > 1)) && (
+            {(focus || isResponsiveCanvas) && board.variants.length > 1 && (
               <div className="focus-chooser">
                 <label>
                   表示中の候補{" "}
@@ -936,7 +887,7 @@ function BoardApp({
                     view={responsiveViews[device.id] ?? emptyView}
                     selected={
                       anchoredMark
-                        ? anchoredMark.kind === "rectangle"
+                        ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
                           ? anchoredMark.id
                           : null
                         : markId
@@ -1012,17 +963,18 @@ function BoardApp({
                 positions={
                   board.canvasPositions ??
                   initialPositions ??
-                  (defaultView === "canvas"
-                    ? flowPositions(board.variants, config.viewport)
-                    : undefined)
+                  (flowLayout ? flowPositions(board.variants, config.viewport) : undefined)
                 }
                 flowEdges={showFlowLines ? flowEdges : []}
                 ink={{
                   enabled: (annotate && tab === "notes") || !!editingCanvas,
                   tool,
                   color,
-                  selected:
-                    editingCanvas?.kind === "comment" ? null : (editingCanvas?.id ?? markId),
+                  selected: editingCanvas
+                    ? editingCanvas.kind === "rectangle" || editingCanvas.kind === "ellipse"
+                      ? editingCanvas.id
+                      : null
+                    : markId,
                   marks: visibleMarks
                     .filter((m) => m.surface === "canvas" && m.id !== editingCanvas?.id)
                     .concat(editingCanvas ? [editingCanvas] : []),
@@ -1046,19 +998,16 @@ function BoardApp({
                   setMarkId(null);
                   setTool("select");
                 }}
-                onPlace={(id, at) =>
-                  change((b) => ({
-                    ...b,
-                    canvasPositions: {
-                      ...(b.canvasPositions ??
-                        initialPositions ??
-                        (defaultView === "canvas"
-                          ? flowPositions(b.variants, config.viewport)
-                          : {})),
-                      [id]: at,
-                    },
-                  }))
-                }
+                onPlace={(id, at) => {
+                  const basePositions =
+                    rawBoard.canvasPositions ??
+                    initialPositions ??
+                    (flowLayout ? flowPositions(rawBoard.variants, config.viewport) : {});
+                  dispatch(
+                    { type: "setCanvasPosition", id, at, basePositions },
+                    { type: "replaceBoard", board: rawBoard },
+                  );
+                }}
               >
                 {(v, i) => (
                   <Preview
@@ -1077,7 +1026,7 @@ function BoardApp({
                     view={views[v.id] ?? emptyView}
                     selected={
                       anchoredMark
-                        ? anchoredMark.kind === "rectangle"
+                        ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
                           ? anchoredMark.id
                           : null
                         : markId
@@ -1098,7 +1047,7 @@ function BoardApp({
                     onActivate={() => activate(v.id)}
                     onFocus={() => {
                       activate(v.id);
-                      showView(focus ? "grid" : "single");
+                      showView(focus ? "canvas" : "single");
                     }}
                     onEdit={() => setModal({ type: "variant", variant: v })}
                     onPrefer={() => prefer(v.id)}
@@ -1139,8 +1088,8 @@ function BoardApp({
               choose={choose}
               color={color}
               setColor={setColor}
-              canUndo={!!history.past.length}
-              canRedo={!!history.future.length}
+              canUndo={canUndo}
+              canRedo={canRedo}
               undo={undo}
               redo={redo}
               onDelete={
@@ -1189,13 +1138,13 @@ function BoardApp({
           ショートカット <kbd>?</kbd>
         </button>
       </footer>
-      {selfReview && (annotate || anchoredMark?.variant === null) && (
+      {selfReview && (annotate || (anchoredMark && isOuterMark(anchoredMark))) && (
         <WorkspaceRectangles
           armed={outerDrawing}
           marks={visibleMarks
             .filter((m) => isOuterMark(m) && m.id !== anchoredMark?.id)
             .concat(anchoredMark && isOuterMark(anchoredMark) ? [anchoredMark] : [])}
-          selected={anchoredMark?.id ?? markId}
+          selected={anchoredMark && isOuterMark(anchoredMark) ? anchoredMark.id : markId}
           color={color}
           nextNumber={Math.max(0, ...board.marks.map((m) => m.num)) + 1}
           onDraw={(id, a, b) => create(id, "rectangle", a, b)}
@@ -1243,7 +1192,7 @@ function BoardApp({
         </Dialog>
       )}
       {modal?.type === "mark" && (
-        <Editor
+        <AnchoredMarkEditor
           key={modal.mark.id}
           mode={rectangleMode}
           size={modal.mark.viewport ?? config.viewport}
@@ -1256,36 +1205,30 @@ function BoardApp({
           existing={modal.existing}
           onClose={() => setModal(null)}
           onSave={(m) => {
-            change((b) => {
-              const old = b.marks.find((note) => note.id === m.id);
-              if (old)
-                return {
-                  ...b,
-                  marks: b.marks.map((note) =>
-                    note === old
-                      ? {
-                          ...old,
-                          body: m.body,
-                          color: m.color,
-                          status:
-                            statusOf(old) === "sent" &&
-                            (old.body !== m.body || old.color !== m.color)
-                              ? "todo"
-                              : old.status,
-                        }
-                      : note,
-                  ),
-                };
-              if (
-                modal.existing ||
-                (m.variant !== null && !b.variants.some((v) => v.id === m.variant))
-              )
-                return b;
-              const num = b.marks.some((note) => note.num === m.num)
-                ? Math.max(...b.marks.map((note) => note.num)) + 1
-                : m.num;
-              return { ...b, marks: [...b.marks, { ...m, num }] };
-            });
+            const old = rawBoard.marks.find((note) => note.id === m.id);
+            if (old) {
+              const nextStatus =
+                statusOf(old) === "sent" && (old.body !== m.body || old.color !== m.color)
+                  ? "todo"
+                  : old.status;
+              dispatch(
+                {
+                  type: "updateMark",
+                  id: m.id,
+                  patch: { body: m.body, color: m.color, status: nextStatus },
+                },
+                {
+                  type: "updateMark",
+                  id: m.id,
+                  patch: { body: old.body, color: old.color, status: old.status },
+                },
+              );
+            } else if (
+              !modal.existing &&
+              (m.variant === null || rawBoard.variants.some((v) => v.id === m.variant))
+            ) {
+              dispatch({ type: "addMark", mark: m }, { type: "deleteMark", id: m.id });
+            }
             if (!modal.existing && !inFeedbackView(m, feedbackView)) setFeedbackView("open");
             setMarkId(m.id);
             setTab("notes");
@@ -1310,15 +1253,9 @@ function BoardApp({
             modal.variant && board.variants.length > 1
               ? () => {
                   const id = modal.variant!.id;
-                  change((b) =>
-                    b.variants.length === 1
-                      ? b
-                      : {
-                          ...b,
-                          variants: b.variants.filter((v) => v.id !== id),
-                          marks: b.marks.filter((m) => m.variant !== id),
-                          preferred: b.preferred === id ? null : b.preferred,
-                        },
+                  dispatch(
+                    { type: "removeVariant", id },
+                    { type: "replaceBoard", board: rawBoard },
                   );
                   setModal(null);
                 }
@@ -1340,12 +1277,21 @@ function BoardApp({
           onClose={() => setModal(modal.fromKanban ? { type: "kanban" } : null)}
           onSave={(body) => {
             const at = new Date().toISOString();
-            change((b) => ({
-              ...b,
-              marks: b.marks.map((m) =>
-                m.id === modal.mark.id ? { ...m, status: "done", resolution: { body, at } } : m,
-              ),
-            }));
+            const old = rawBoard.marks.find((m) => m.id === modal.mark.id);
+            dispatch(
+              {
+                type: "updateMark",
+                id: modal.mark.id,
+                patch: { status: "done", resolution: { body, at } },
+              },
+              old
+                ? {
+                    type: "updateMark",
+                    id: old.id,
+                    patch: { status: old.status, resolution: old.resolution },
+                  }
+                : undefined,
+            );
             setModal(modal.fromKanban ? { type: "kanban" } : null);
           }}
         />
@@ -1376,13 +1322,8 @@ function BoardApp({
           onBindAgent={bindToAgent}
           onOpenAgent={() => setModal({ type: "agent" })}
           onSent={(ids) => {
-            if (board.marks.some((m) => ids.includes(m.id) && statusOf(m) === "todo"))
-              change((b) => ({
-                ...b,
-                marks: b.marks.map((m) =>
-                  ids.includes(m.id) && statusOf(m) === "todo" ? { ...m, status: "sent" } : m,
-                ),
-              }));
+            if (rawBoard.marks.some((m) => ids.includes(m.id) && statusOf(m) === "todo"))
+              dispatch({ type: "setMarksSent", ids });
           }}
           onClose={() => setModal(null)}
         />

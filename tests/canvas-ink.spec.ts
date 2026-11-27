@@ -67,8 +67,14 @@ test("ellipse, arrow, text and comment tools also place notes in free space", as
     await page.mouse.down();
     if (name === "楕円" || name === "矢印") await page.mouse.move(b.x + 85, b.y + 75, { steps: 4 });
     await page.mouse.up();
-    await page.getByRole("textbox", { name: "フィードバック" }).fill(name + "確認");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: new RegExp(name + " #") });
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(
+      "none",
+    );
+    await expect(stage.locator(".comment-bubble")).toHaveCount(0);
+    await dialog.getByRole("textbox", { name: "フィードバック" }).fill(name + "確認");
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await expect(page.locator(".note-card").filter({ hasText: name + "確認" })).toContainText(
       "無限キャンバス",
     );

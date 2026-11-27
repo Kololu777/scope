@@ -2,6 +2,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { createBoardStore } from "./board-store.mjs";
+import { attachWebSocketPath } from "./ws-server.mjs";
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_UPDATES = 500;
@@ -163,17 +165,39 @@ function extractSameOriginLinks(html, finalUrl) {
   return Array.from(byHref.values());
 }
 
+function matchesAgentPref(agent, pref) {
+  if (!pref || typeof pref !== "object") return false;
+  const cwd = typeof pref.cwd === "string" ? pref.cwd : "";
+  const name = typeof pref.name === "string" ? pref.name : "";
+  const label = typeof pref.label === "string" ? pref.label : "";
+  if (label && agent.label === label && (!cwd || agent.cwd === cwd)) return true;
+  if (cwd && agent.cwd === cwd && (!name || agent.name === name)) return true;
+  return !cwd && !label && Boolean(name) && agent.name === name;
+}
+
 export function createAgentBridge(options = {}) {
   const rootDir = resolve(
     options.rootDir ?? process.env.SCOPE_HANDOFF_DIR ?? join(".scope-local", "handoff"),
   );
   const exportsDir = join(rootDir, "exports");
   const updatesFile = join(rootDir, "updates.json");
+  const boardStore = createBoardStore({ boardsDir: options.boardsDir });
 
   /** @type {Map<string, any>} */
   const agents = new Map();
   /** @type {Set<{ res: any, boardKey: string, timer: any }>} */
   const browsers = new Set();
+  /**
+   * @type {Set<{
+   *   conn: any,
+   *   profileId: string,
+   *   boardKey: string,
+   *   visible: boolean,
+   *   preferredAgent: any,
+   *   timer: any,
+   * }>}
+   */
+  const wsClients = new Set();
   /** @type {Map<string, { at: number, url: string, links: any[] }>} */
   const linkCache = new Map();
 
@@ -207,6 +231,12 @@ export function createAgentBridge(options = {}) {
         browsers.delete(client);
       }
     }
+    for (const ws of wsClients) {
+      if (!ws.conn.send({ type: "agents", agents: payload.agents })) {
+        clearInterval(ws.timer);
+        wsClients.delete(ws);
+      }
+    }
   }
 
   function broadcastStatus(update) {
@@ -217,6 +247,184 @@ export function createAgentBridge(options = {}) {
         browsers.delete(client);
       }
     }
+    for (const ws of wsClients) {
+      if (ws.boardKey && update.boardKey && ws.boardKey !== update.boardKey) continue;
+      if (!ws.conn.send({ type: "status", update })) {
+        clearInterval(ws.timer);
+        wsClients.delete(ws);
+      }
+    }
+  }
+
+  function broadcastBoardSync(profileId, boardKey, rev, board, ackOpId = null) {
+    for (const ws of wsClients) {
+      if (ws.profileId !== profileId || ws.boardKey !== boardKey) continue;
+      if (!ws.conn.send({ type: "board.sync", boardKey, rev, board, ackOpId })) {
+        clearInterval(ws.timer);
+        wsClients.delete(ws);
+      }
+    }
+  }
+
+  function reconcileAutoBind() {
+    let changed = false;
+    const visibleSessions = [...wsClients].filter((ws) => ws.visible && ws.boardKey);
+    for (const agent of agents.values()) {
+      if (agent.boundSource === "Manual" || agent.autoBindEligible === false) continue;
+      // 1. AutoPreferred always wins over None or AutoFallback (verified in WebSocketHub.tla).
+      const preferred = visibleSessions.find(
+        (ws) =>
+          matchesAgentPref(agent, ws.preferredAgent) &&
+          ![...agents.values()].some(
+            (other) => other !== agent && other.boundBoardKey === ws.boardKey,
+          ),
+      );
+      if (preferred) {
+        if (agent.boundBoardKey !== preferred.boardKey || agent.boundSource !== "AutoPreferred") {
+          agent.boundBoardKey = preferred.boardKey;
+          agent.boundSource = "AutoPreferred";
+          changed = true;
+        }
+        continue;
+      }
+      // 2. Fallback: bind only when agent is still unbound and there is a single unbound visible board.
+      if (agent.boundSource === "None" && agent.boundBoardKey === null) {
+        const boundBoards = new Set(
+          [...agents.values()].map((a) => a.boundBoardKey).filter(Boolean),
+        );
+        const unboundBoards = [
+          ...new Set(visibleSessions.map((ws) => ws.boardKey).filter((k) => !boundBoards.has(k))),
+        ];
+        if (unboundBoards.length === 1) {
+          agent.boundBoardKey = unboundBoards[0];
+          agent.boundSource = "AutoFallback";
+          changed = true;
+        }
+      }
+    }
+    if (changed) broadcastAgents();
+  }
+
+  function manualBind(boardKey, agentId) {
+    for (const existing of agents.values()) {
+      if (existing.boundBoardKey === boardKey) {
+        existing.boundBoardKey = null;
+        existing.boundSource = "None";
+        existing.autoBindEligible = false;
+      }
+    }
+    if (agentId) {
+      const target = agents.get(agentId);
+      if (target) {
+        target.boundBoardKey = boardKey;
+        target.boundSource = "Manual";
+        target.autoBindEligible = false;
+      }
+    }
+    broadcastAgents();
+  }
+
+  function attachWebSocket(httpServer) {
+    return attachWebSocketPath(httpServer, "/api/ws", (conn) => {
+      const session = {
+        conn,
+        profileId: "default",
+        boardKey: "",
+        visible: false,
+        preferredAgent: null,
+        timer: setInterval(() => {
+          if (!conn.ping()) {
+            clearInterval(session.timer);
+            wsClients.delete(session);
+          }
+        }, KEEPALIVE_MS),
+      };
+      wsClients.add(session);
+
+      conn.onClose(() => {
+        clearInterval(session.timer);
+        wsClients.delete(session);
+      });
+
+      conn.onMessage(async (msg) => {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "hello") {
+          session.profileId =
+            typeof msg.profileId === "string" && msg.profileId
+              ? msg.profileId.slice(0, 80)
+              : "default";
+          session.boardKey = typeof msg.boardKey === "string" ? msg.boardKey : "";
+          session.visible = msg.visible !== false;
+          session.preferredAgent = msg.preferredAgent ?? null;
+
+          reconcileAutoBind();
+
+          const allUpdates = await readUpdates();
+          const updates = session.boardKey
+            ? allUpdates.filter((u) => !u.boardKey || u.boardKey === session.boardKey)
+            : allUpdates;
+
+          let rev = 0;
+          let board = null;
+          if (session.boardKey) {
+            const rec = await boardStore.getOrSeed(session.profileId, session.boardKey, msg.seed);
+            if (rec) {
+              rev = rec.rev;
+              board = rec.board;
+            }
+          }
+          conn.send({
+            type: "sync",
+            boardKey: session.boardKey,
+            rev,
+            board,
+            agents: serializeAgents(),
+            updates,
+          });
+          return;
+        }
+
+        if (msg.type === "meta") {
+          if (typeof msg.visible === "boolean") session.visible = msg.visible;
+          if ("preferredAgent" in msg) session.preferredAgent = msg.preferredAgent ?? null;
+          reconcileAutoBind();
+          return;
+        }
+
+        if (msg.type === "board.op") {
+          const boardKey = typeof msg.boardKey === "string" ? msg.boardKey : session.boardKey;
+          const opId = typeof msg.opId === "string" ? msg.opId : "";
+          if (!boardKey || !msg.op) return;
+          const result = await boardStore.applyOp(
+            session.profileId,
+            boardKey,
+            opId,
+            msg.op,
+            msg.seed,
+          );
+          if (result) {
+            broadcastBoardSync(session.profileId, boardKey, result.rev, result.board, opId);
+          }
+          return;
+        }
+
+        if (msg.type === "agent.bind") {
+          const boardKey = typeof msg.boardKey === "string" ? msg.boardKey : session.boardKey;
+          const agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : null;
+          if (!boardKey) return;
+          if (agentId && !agents.has(agentId)) {
+            conn.send({
+              type: "agent.error",
+              reqId: msg.reqId,
+              error: "選択した Agent はすでに切断されています。",
+            });
+            return;
+          }
+          manualBind(boardKey, agentId);
+          conn.send({ type: "agent.bound", reqId: msg.reqId, agents: serializeAgents() });
+        }
+      });
+    });
   }
 
   async function readUpdates() {
@@ -283,7 +491,7 @@ export function createAgentBridge(options = {}) {
 
   async function middleware(req, res, next) {
     const rawUrl = req.url ?? "/";
-    if (!rawUrl.startsWith("/api/agent")) return next();
+    if (!rawUrl.startsWith("/api/agent") && !rawUrl.startsWith("/api/board")) return next();
     const url = new URL(rawUrl, "http://127.0.0.1");
     const path = url.pathname;
     const method = req.method ?? "GET";
@@ -294,6 +502,28 @@ export function createAgentBridge(options = {}) {
     }
 
     try {
+      if (method === "POST" && path === "/api/board/op") {
+        const body = await readJsonBody(req);
+        const profileId =
+          typeof body.profileId === "string" && body.profileId
+            ? body.profileId.slice(0, 80)
+            : "default";
+        const boardKey = typeof body.boardKey === "string" ? body.boardKey : "";
+        const opId = typeof body.opId === "string" ? body.opId : "";
+        if (!boardKey || !body.op) {
+          sendJson(res, 400, { error: "boardKey and op are required" });
+          return;
+        }
+        const result = await boardStore.applyOp(profileId, boardKey, opId, body.op, body.seed);
+        if (!result) {
+          sendJson(res, 404, { error: "Board not initialized" });
+          return;
+        }
+        broadcastBoardSync(profileId, boardKey, result.rev, result.board, opId);
+        sendJson(res, 200, { ok: true, rev: result.rev, board: result.board });
+        return;
+      }
+
       if (method === "GET" && path === "/api/agent/agents") {
         sendJson(res, 200, { agents: serializeAgents() });
         return;
@@ -396,6 +626,7 @@ export function createAgentBridge(options = {}) {
           pid,
           connectedAt: new Date().toISOString(),
           boundBoardKey: boardKey,
+          boundSource: boardKey ? "Manual" : "None",
           autoBindEligible: !boardKey,
           busy: false,
           lastExportId: null,
@@ -404,6 +635,7 @@ export function createAgentBridge(options = {}) {
         };
         agents.set(id, agent);
         writeSse(res, "registered", { id, agent: serializeAgent(agent) });
+        reconcileAutoBind();
         broadcastAgents();
 
         req.on("close", () => {
@@ -436,19 +668,14 @@ export function createAgentBridge(options = {}) {
             sendJson(res, 200, { ok: true, skipped: true, agents: serializeAgents() });
             return;
           }
-        }
-        for (const existing of agents.values()) {
-          if (existing.boundBoardKey === boardKey) {
-            existing.boundBoardKey = null;
-            existing.autoBindEligible = false;
-          }
-        }
-        if (agentId) {
-          const target = agents.get(agentId);
           target.boundBoardKey = boardKey;
+          target.boundSource = "AutoFallback";
           target.autoBindEligible = false;
+          broadcastAgents();
+          sendJson(res, 200, { ok: true, agents: serializeAgents() });
+          return;
         }
-        broadcastAgents();
+        manualBind(boardKey, agentId);
         sendJson(res, 200, { ok: true, agents: serializeAgents() });
         return;
       }
@@ -625,7 +852,7 @@ export function createAgentBridge(options = {}) {
         const boardKey = url.searchParams.get("boardKey") ?? "";
         const all = await readUpdates();
         const updates = boardKey ? all.filter((u) => !u.boardKey || u.boardKey === boardKey) : all;
-        sendJson(res, 200, { updates });
+        sendJson(res, 200, { agents: serializeAgents(), updates });
         return;
       }
 
@@ -685,5 +912,5 @@ export function createAgentBridge(options = {}) {
     }
   }
 
-  return { middleware, rootDir };
+  return { middleware, attachWebSocket, rootDir };
 }

@@ -202,7 +202,8 @@ export function Overlay(p: Props) {
           g.corner,
         );
         p.onGeometry(next.id, next.start, next.end);
-      } else if (g.mark.kind === "rectangle" && g.pin) p.onEditMark(g.mark);
+      } else if ((g.mark.kind === "rectangle" || g.mark.kind === "ellipse") && g.pin)
+        p.onEditMark(g.mark);
       else if (g.wasSelected && !g.corner) p.onSelect(null);
       return;
     }
@@ -232,6 +233,7 @@ export function Overlay(p: Props) {
         p.tool === "select" &&
         selected &&
         selected.kind !== "rectangle" &&
+        selected.kind !== "ellipse" &&
         bubble && (
           <button
             className="comment-bubble"

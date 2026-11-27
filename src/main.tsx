@@ -1,17 +1,11 @@
 import { createRoot } from "react-dom/client";
-import { ShortcutStyle } from "./AnnotationKeys";
-import { WorkspaceGallery } from "./WorkspaceGallery";
-import { catalog } from "./workspaces";
-import { keyOptions, ShortcutSample } from "./ShortcutSamples";
-import { galleryDeleteOptions, GalleryDeleteSample } from "./GalleryDeleteSamples";
-import { galleryKanbanOptions, GalleryKanbanSample } from "./GalleryKanbanSamples";
-import { responsiveUiOptions, ResponsiveUiSample } from "./ResponsiveUiSamples";
-import { wireframeDemoRoutes, WireframeDemoPage } from "./WireframeDemoPages";
-import { App } from "./App";
+import { ShortcutStyle, type KeyStyle } from "./AnnotationKeys";
 import { parseConfig } from "./model";
 import { rectangleOptions, RectangleReplay } from "./RectangleEditor";
 import "./style.css";
+
 const root = createRoot(document.getElementById("root")!);
+
 function scopeAncestors() {
   let ancestor: Window = window;
   const scopes: string[] = [];
@@ -30,43 +24,71 @@ function scopeAncestors() {
 
 async function openBoard() {
   const params = new URLSearchParams(location.search);
+
+  // Sample / demo iframe routes are dynamically imported so embedded iframes never load the full Scope app.
   const replay = rectangleOptions.find((o) => o.id === params.get("replay"));
   if (replay) {
     root.render(<RectangleReplay option={replay} />);
     return;
   }
-  const sample = keyOptions.find((o) => o.id === params.get("key-sample"));
-  if (sample) {
-    root.render(<ShortcutSample mode={sample.id} />);
-    return;
+  if (params.has("key-sample")) {
+    const { keyOptions, ShortcutSample } = await import("./ShortcutSamples");
+    const sample = keyOptions.find((o) => o.id === params.get("key-sample"));
+    if (sample) {
+      root.render(<ShortcutSample mode={sample.id} />);
+      return;
+    }
   }
-  const deleteSample = galleryDeleteOptions.find(
-    (o) => o.id === params.get("gallery-delete-sample"),
-  );
-  if (deleteSample) {
-    root.render(<GalleryDeleteSample mode={deleteSample.id} />);
-    return;
+  if (params.has("gallery-delete-sample")) {
+    const { galleryDeleteOptions, GalleryDeleteSample } = await import("./GalleryDeleteSamples");
+    const deleteSample = galleryDeleteOptions.find(
+      (o) => o.id === params.get("gallery-delete-sample"),
+    );
+    if (deleteSample) {
+      root.render(<GalleryDeleteSample mode={deleteSample.id} />);
+      return;
+    }
   }
-  const kanbanSample = galleryKanbanOptions.find(
-    (o) => o.id === params.get("gallery-kanban-sample"),
-  );
-  if (kanbanSample) {
-    root.render(<GalleryKanbanSample mode={kanbanSample.id} />);
-    return;
+  if (params.has("gallery-kanban-sample")) {
+    const { galleryKanbanOptions, GalleryKanbanSample } = await import("./GalleryKanbanSamples");
+    const kanbanSample = galleryKanbanOptions.find(
+      (o) => o.id === params.get("gallery-kanban-sample"),
+    );
+    if (kanbanSample) {
+      root.render(<GalleryKanbanSample mode={kanbanSample.id} />);
+      return;
+    }
   }
-  const responsiveSample = responsiveUiOptions.find(
-    (o) => o.id === params.get("responsive-ui-sample"),
-  );
-  if (responsiveSample) {
-    root.render(<ResponsiveUiSample mode={responsiveSample.id} />);
-    return;
+  if (params.has("responsive-ui-sample")) {
+    const { responsiveUiOptions, ResponsiveUiSample } = await import("./ResponsiveUiSamples");
+    const responsiveSample = responsiveUiOptions.find(
+      (o) => o.id === params.get("responsive-ui-sample"),
+    );
+    if (responsiveSample) {
+      root.render(<ResponsiveUiSample mode={responsiveSample.id} />);
+      return;
+    }
   }
-  const wireframePage = wireframeDemoRoutes.find((r) => r.id === params.get("wireframe-page"));
-  if (wireframePage) {
-    document.title = wireframePage.name + " — Wireframe Demo";
-    root.render(<WireframeDemoPage page={wireframePage.id} />);
-    return;
+  if (params.has("canvas-toolbar-sample")) {
+    const { canvasToolbarOptions, CanvasToolbarSample } = await import("./CanvasToolbarSamples");
+    const toolbarSample = canvasToolbarOptions.find(
+      (o) => o.id === params.get("canvas-toolbar-sample"),
+    );
+    if (toolbarSample) {
+      root.render(<CanvasToolbarSample mode={toolbarSample.id} />);
+      return;
+    }
   }
+  if (params.has("wireframe-page")) {
+    const { wireframeDemoRoutes, WireframeDemoPage } = await import("./WireframeDemoPages");
+    const wireframePage = wireframeDemoRoutes.find((r) => r.id === params.get("wireframe-page"));
+    if (wireframePage) {
+      document.title = wireframePage.name + " — Wireframe Demo";
+      root.render(<WireframeDemoPage page={wireframePage.id} />);
+      return;
+    }
+  }
+
   const ancestors = scopeAncestors(),
     depth = ancestors.length;
   const review = params.get("review");
@@ -84,17 +106,24 @@ async function openBoard() {
     );
     return;
   }
+
   const res = await fetch("/scope.config.json", { cache: "no-cache" });
   const missing =
     res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html"));
   if (!res.ok && !missing) throw new Error("scope.config.json を読み込めませんでした。");
   const config = parseConfig(missing ? {} : await res.json());
+
   if (params.has("workspaces")) {
+    const { WorkspaceGallery } = await import("./WorkspaceGallery");
     document.title = "ワークスペース — Scope";
     root.render(<WorkspaceGallery config={config} reuseParent={depth >= 2} />);
     return;
   }
+
+  const { App } = await import("./App");
+
   if (review === "gallery-delete") {
+    const { galleryDeleteOptions } = await import("./GalleryDeleteSamples");
     document.title = "ワークスペースの削除 UI — Scope";
     root.render(
       <ShortcutStyle.Provider value={null}>
@@ -116,6 +145,7 @@ async function openBoard() {
     return;
   }
   if (review === "gallery-kanban") {
+    const { galleryKanbanOptions } = await import("./GalleryKanbanSamples");
     document.title = "ワークスペースのカンバン（4案） — Scope";
     root.render(
       <ShortcutStyle.Provider value={null}>
@@ -137,6 +167,7 @@ async function openBoard() {
     return;
   }
   if (review === "responsive-ui") {
+    const { responsiveUiOptions } = await import("./ResponsiveUiSamples");
     document.title = "レスポンシブ UI（A/B 比較） — Scope";
     root.render(
       <ShortcutStyle.Provider value={null}>
@@ -157,7 +188,30 @@ async function openBoard() {
     );
     return;
   }
+  if (review === "canvas-toolbar") {
+    const { canvasToolbarOptions } = await import("./CanvasToolbarSamples");
+    document.title = "キャンバス上部の操作バー（4案比較） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "キャンバス操作バーの洗練（4案）",
+            viewport: { width: 1180, height: 740 },
+            variants: canvasToolbarOptions.map((o) => ({
+              id: o.id,
+              name: o.name,
+              url: "/?canvas-toolbar-sample=" + o.id,
+            })),
+          }}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
   if (review === "wireframe") {
+    const { wireframeDemoRoutes } = await import("./WireframeDemoPages");
     document.title = "ワイヤーフレームデモ（/home · /work · /work/detail · /settings） — Scope";
     root.render(
       <ShortcutStyle.Provider value={null}>
@@ -173,6 +227,7 @@ async function openBoard() {
             })),
           }}
           defaultView="canvas"
+          flowLayout={true}
           selfReview={false}
         />
       </ShortcutStyle.Provider>,
@@ -253,33 +308,44 @@ async function openBoard() {
     );
     return;
   }
+
+  const { catalog } = await import("./workspaces");
   const workspace = catalog(config).find((w) => w.id === id);
   if (!workspace) {
+    const { WorkspaceGallery } = await import("./WorkspaceGallery");
     root.render(<WorkspaceGallery config={config} reuseParent={depth >= 2} />);
     return;
   }
   document.title = workspace.name + " — Scope";
-  const keys = keyOptions.find((o) => o.id === params.get("keys"));
+  const keyParam = params.get("keys");
+  const keyMode: KeyStyle | null =
+    keyParam === "footer" || keyParam === "captions" || keyParam === "guide" || keyParam === "hover"
+      ? keyParam
+      : null;
   const trial = rectangleOptions.find((o) => o.id === params.get("rect"));
   const requestedView = params.get("view");
   const initialView =
-    requestedView === "grid" || requestedView === "single" || requestedView === "canvas"
+    requestedView === "single" || requestedView === "canvas"
       ? requestedView
-      : workspace.defaultView;
+      : requestedView === "grid"
+        ? "canvas"
+        : workspace.defaultView;
   root.render(
-    <ShortcutStyle.Provider value={keys?.id ?? null}>
+    <ShortcutStyle.Provider value={keyMode}>
       <App
-        keyTrial={keys?.id}
+        keyTrial={keyMode ?? undefined}
         config={workspace.config}
         selfReview={!!workspace.selfReview}
         customId={workspace.custom ? workspace.id : undefined}
         defaultView={initialView}
+        flowLayout={workspace.flowLayout}
         rectangleMode={trial?.id}
         trial={!!trial}
       />
     </ShortcutStyle.Provider>,
   );
 }
+
 openBoard().catch((error: Error) =>
   root.render(
     <main className="startup-error">

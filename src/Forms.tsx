@@ -11,11 +11,10 @@ import {
   Send,
   Trash2,
   Terminal,
-  Check,
 } from "lucide-react";
 import { Dialog } from "./Dialog";
-import { AnnotationButtons, NewlineHint, submitAnnotation } from "./AnnotationKeys";
-import { isOuterMark, colors, names, validUrl, statusOf, statusLabels } from "./model";
+import { submitAnnotation } from "./AnnotationKeys";
+import { isOuterMark, names, validUrl, statusOf, statusLabels } from "./model";
 import type { Board, Config, Mark, Variant, PageView } from "./model";
 import { parseBulkRoutes } from "./routes";
 import {
@@ -29,76 +28,6 @@ import {
 import { sameSize, type ResponsiveDevice } from "./responsive";
 import { blobToBase64, folderName, sendAgentExport, type ConnectedAgent } from "./agentBridge";
 
-export function MarkForm({
-  mark,
-  existing,
-  onSave,
-  onDelete,
-  onClose,
-}: {
-  mark: Mark;
-  existing: boolean;
-  onSave: (m: Mark) => void;
-  onDelete: () => void;
-  onClose: () => void;
-}) {
-  const [body, setBody] = useViewState("note.body." + mark.id, mark.body),
-    [color, setColor] = useViewState("note.color." + mark.id, mark.color);
-  return (
-    <Dialog
-      title={(existing ? "注釈を編集" : "注釈を追加") + " · " + names[mark.kind]}
-      onClose={onClose}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSave({ ...mark, color, body: body.trim() });
-        }}
-      >
-        <label>
-          フィードバック
-          <textarea
-            autoFocus
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            onKeyDown={submitAnnotation}
-            required={["text", "comment"].includes(mark.kind)}
-            placeholder="Agent に伝えたい変更点を入力…"
-            rows={4}
-          />
-        </label>
-        <fieldset>
-          <legend>注釈の色</legend>
-          <div className="swatches">
-            {colors.map((c, i) => (
-              <button
-                type="button"
-                key={c}
-                style={{ backgroundColor: c }}
-                aria-label={["パープル", "オレンジ", "グリーン", "ピンク"][i]}
-                aria-pressed={color === c}
-                onClick={() => setColor(c)}
-              >
-                {color === c && <Check size={15} />}
-              </button>
-            ))}
-          </div>
-        </fieldset>
-        {mark.target && <code className="target-code">{mark.target.selector}</code>}
-        <div className="dialog-actions">
-          {existing && (
-            <button className="danger" type="button" onClick={onDelete}>
-              <Trash2 size={16} />
-              削除
-            </button>
-          )}
-          <NewlineHint />
-          <AnnotationButtons onCancel={onClose} />
-        </div>
-      </form>
-    </Dialog>
-  );
-}
 export function VariantForm({
   variant,
   initialMode = "single",

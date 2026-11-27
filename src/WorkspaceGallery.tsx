@@ -408,7 +408,11 @@ export function WorkspaceGallery({
     .map((w) => {
       const boardKey = storageKeyFor(w.config, !!w.selfReview, w.custom ? w.id : undefined);
       const rawBoard = loadBoard(boardKey, w.config);
-      const liveUpdates = agentUpdates.filter((u) => !u.boardKey || u.boardKey === boardKey);
+      const boardMarkIds = new Set(rawBoard.marks.map((m) => m.id));
+      const liveUpdates = agentUpdates.filter(
+        (u) =>
+          (!u.boardKey || u.boardKey === boardKey) && u.markIds.some((id) => boardMarkIds.has(id)),
+      );
       const board = liveUpdates.length ? applyAgentUpdates(rawBoard, liveUpdates) : rawBoard;
       const category = genreInfo(w);
       const time = Math.max(

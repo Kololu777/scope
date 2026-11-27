@@ -10,11 +10,12 @@ export function canvasLayout(
   marks: Mark[],
 ) {
   const cardHeight = header + ((cardWidth - 2) * size.height) / size.width;
+  const cols = size.height > size.width ? Math.min(4, Math.max(1, variants.length)) : 2;
   const locations = variants.map((v, i) => {
     const p = positions?.[v.id];
     return p && Number.isFinite(p.x) && Number.isFinite(p.y)
       ? p
-      : { x: (i % 2) * (cardWidth + 32), y: Math.floor(i / 2) * (cardHeight + 32) };
+      : { x: (i % cols) * (cardWidth + 32), y: Math.floor(i / cols) * (cardHeight + 32) };
   });
   let left = Infinity,
     top = Infinity,

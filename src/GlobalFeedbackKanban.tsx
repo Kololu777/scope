@@ -11,6 +11,7 @@ import {
   type WorkStatus,
 } from "./model";
 import type { Workspace } from "./workspaces";
+import { postBoardOpHttp } from "./scopeSocket";
 
 export type GlobalBoardEntry = {
   w: Workspace;
@@ -249,5 +250,11 @@ export function persistMovedBoardNote(
   const next = moveKanbanCard(board, markId, nextStatus);
   if (next === board) return false;
   localStorage.setItem(boardKey, JSON.stringify({ ...next, updatedAt: new Date().toISOString() }));
+  void postBoardOpHttp(
+    boardKey,
+    { type: "moveKanban", id: markId, status: nextStatus, beforeId: null },
+    undefined,
+    board,
+  );
   return true;
 }

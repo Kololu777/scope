@@ -8,7 +8,7 @@ import { canvasLayout, cardWidth, type Camera } from "./canvas-layout";
 import { CanvasInk, type CanvasInkProps } from "./CanvasInk";
 import type { FlowEdge } from "./routes";
 
-export type BoardView = "grid" | "single" | "canvas";
+export type BoardView = "canvas" | "single";
 
 function edgeCurve(
   a: Point,
@@ -368,7 +368,7 @@ export function BoardStage({
           "board-grid " +
           (!free && size.height > size.width && displayScale === null ? "portrait-fit " : "") +
           (single || variants.length === 1 ? "single " : "") +
-          (variants.length <= 4 && (free || displayScale === null) ? "fit" : "")
+          ((single || variants.length <= 4) && (free || displayScale === null) ? "fit" : "")
         }
         style={
           {

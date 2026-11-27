@@ -73,13 +73,16 @@ function localArtifacts(): Plugin {
   };
 }
 function agentBridge(): Plugin {
-  const bridge = createAgentBridge();
+  const port = Number(process.env.PORT || 0);
+  const boardsDir = port === 5175 ? null : join(".scope-local", "boards", "dev");
+  const bridge = createAgentBridge({ boardsDir });
   return {
     name: "scope-agent-bridge",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         void bridge.middleware(req, res, next);
       });
+      bridge.attachWebSocket(server.httpServer);
     },
   };
 }

@@ -1,9 +1,10 @@
 import { useViewState, SyncViewButton } from "./WorkspaceView";
 import { useLayoutEffect, useRef } from "react";
-import { Check, MessageSquare, Square, Trash2 } from "lucide-react";
+import { Check, Trash2 } from "lucide-react";
 import { AnnotationButtons, NewlineHint, submitAnnotation } from "./AnnotationKeys";
-import { colors } from "./model";
-import type { Mark, Size } from "./model";
+import { icons } from "./DrawingTools";
+import { colors, names } from "./model";
+import type { Kind, Mark, Size } from "./model";
 
 export const rectangleOptions = [
   { id: "side", name: "右パネル", description: "入力欄をインスペクターに置く" },
@@ -27,6 +28,33 @@ type Props = {
   onDelete: () => void;
   onColor: (color: string) => void;
 };
+function anchorSelectors(kind: Kind) {
+  switch (kind) {
+    case "rectangle":
+      return [".shape.rectangle"];
+    case "ellipse":
+      return [".shape.ellipse"];
+    case "comment":
+      return [".mark-pin"];
+    case "arrow":
+      return [".arrow-layer line", ".mark-pin"];
+    case "text":
+      return [".canvas-text", ".mark-pin"];
+  }
+}
+
+function anchorRect(elements: Element[]) {
+  const rects = elements
+    .map((node) => node.getBoundingClientRect())
+    .filter((r) => r.width > 0 || r.height > 0 || r.left > 0 || r.top > 0);
+  if (!rects.length) return undefined;
+  const left = Math.min(...rects.map((r) => r.left));
+  const top = Math.min(...rects.map((r) => r.top));
+  const right = Math.max(...rects.map((r) => r.right));
+  const bottom = Math.max(...rects.map((r) => r.bottom));
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
 export function AnchoredMarkEditor({
   mode,
   mark,
@@ -40,11 +68,13 @@ export function AnchoredMarkEditor({
   const [body, setBody] = useViewState("note.body." + mark.id, mark.body);
   const ref = useRef<HTMLDialogElement>(null);
   const outsidePress = useRef(false);
-  const isComment = mark.kind === "comment";
-  const label = isComment ? "コメント" : "四角形";
-  const Icon = isComment ? MessageSquare : Square;
-  const outlineOnly = !isComment && mode === "later" && !existing;
-  const placement = isComment ? "edge" : mode === "later" ? (existing ? "side" : "bar") : mode;
+  const isRectangle = mark.kind === "rectangle";
+  const hasDimensions = mark.kind === "rectangle" || mark.kind === "ellipse";
+  const requiresBody = mark.kind === "comment" || mark.kind === "text";
+  const label = names[mark.kind];
+  const Icon = icons[mark.kind];
+  const outlineOnly = isRectangle && mode === "later" && !existing;
+  const placement = isRectangle ? (mode === "later" ? (existing ? "side" : "bar") : mode) : "edge";
   const width = Math.round(
     Math.abs(mark.start.x - mark.end.x) * (mark.surface === "canvas" ? 1 : size.width),
   );
@@ -54,8 +84,9 @@ export function AnchoredMarkEditor({
 
   useLayoutEffect(() => {
     const el = ref.current!;
-    const shape = document.querySelector<HTMLElement>(
-      (isComment ? ".mark-pin" : ".shape.rectangle") + '[data-hit="' + CSS.escape(mark.id) + '"]',
+    const escapedId = CSS.escape(mark.id);
+    const anchors = anchorSelectors(mark.kind).flatMap((selector) =>
+      Array.from(document.querySelectorAll(selector + '[data-hit="' + escapedId + '"]')),
     );
     const side = document.querySelector(".inspector .side-scroll");
     const dock = document.querySelector(".tool-area")!;
@@ -78,7 +109,7 @@ export function AnchoredMarkEditor({
               ? Math.min(830, dockRect.width - 16)
               : 268,
         ) + "px";
-      const r = shape?.getBoundingClientRect(),
+      const r = anchorRect(anchors),
         w = el.offsetWidth,
         h = el.offsetHeight;
       let x = layout === "side" ? sideRect!.left + 12 : dockRect.left + (dockRect.width - w) / 2;
@@ -126,20 +157,22 @@ export function AnchoredMarkEditor({
       el.style.top = y + "px";
     }
     place();
+    const raf = requestAnimationFrame(place);
     const observer = new ResizeObserver(place);
     observer.observe(el);
     observer.observe(dock);
     if (side) observer.observe(side);
-    if (shape) observer.observe(shape);
+    for (const anchor of anchors) observer.observe(anchor);
     window.addEventListener("resize", place);
     document.addEventListener("scroll", place, true);
     return () => {
+      cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener("resize", place);
       document.removeEventListener("scroll", place, true);
       el.close();
     };
-  }, [mark.id, placement, isComment]);
+  }, [mark.id, mark.kind, placement]);
   return (
     <dialog
       ref={ref}
@@ -176,7 +209,7 @@ export function AnchoredMarkEditor({
           <strong>
             {label} #{mark.num}
           </strong>
-          {!isComment && (
+          {hasDimensions && (
             <code>
               {width} × {height} px
             </code>
@@ -188,10 +221,10 @@ export function AnchoredMarkEditor({
             <textarea
               autoFocus
               aria-label="フィードバック"
-              placeholder="コメントを入力…"
+              placeholder={mark.kind === "text" ? "テキストを入力…" : "コメントを入力…"}
               rows={2}
               value={body}
-              required={isComment}
+              required={requiresBody}
               onChange={(e) => setBody(e.target.value)}
               onKeyDown={submitAnnotation}
             />
@@ -229,7 +262,7 @@ export function AnchoredMarkEditor({
           <AnnotationButtons
             onCancel={onClose}
             outlineOnly={outlineOnly}
-            disabled={isComment && !body.trim()}
+            disabled={requiresBody && !body.trim()}
           />
         </div>
       </form>
