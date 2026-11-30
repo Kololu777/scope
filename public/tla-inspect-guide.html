@@ -1,0 +1,1737 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TLA+ 検証解説 — 要素を調べるツール (I) の状態遷移と対策 | Scope</title>
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --surface: #ffffff;
+        --ink: #1e1b2c;
+        --muted: #625d73;
+        --edge: #e2dfec;
+        --violet: #7652df;
+        --violet-soft: #f2edfe;
+        --teal: #137d9d;
+        --teal-soft: #e9f6fa;
+        --green: #166534;
+        --green-soft: #ecfdf3;
+        --red: #be2a56;
+        --red-soft: #fdecef;
+        --amber: #92400e;
+        --amber-soft: #fffbeb;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+        line-height: 1.65;
+      }
+      .page {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 28px 20px 64px;
+      }
+      .hero {
+        background: var(--surface);
+        border: 1px solid var(--edge);
+        border-radius: 16px;
+        padding: 24px 28px;
+        box-shadow: 0 6px 24px rgba(30, 24, 54, 0.05);
+      }
+      .hero-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--violet-soft);
+        color: #5535b5;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 4px 11px;
+        border-radius: 999px;
+      }
+      .hero h1 {
+        margin: 12px 0 8px;
+        font-size: 25px;
+        line-height: 1.3;
+        letter-spacing: -0.02em;
+      }
+      .hero p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-top: 18px;
+      }
+      .metric {
+        background: #faf9fd;
+        border: 1px solid var(--edge);
+        border-radius: 11px;
+        padding: 12px 14px;
+      }
+      .metric-val {
+        font-size: 22px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+      .metric-val.ok {
+        color: var(--green);
+      }
+      .metric-label {
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      h2 {
+        margin: 34px 0 12px;
+        font-size: 18px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      h2 .step-num {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: var(--violet);
+        color: #fff;
+        font-size: 12px;
+        font-weight: 800;
+        display: grid;
+        place-items: center;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--edge);
+        border-radius: 14px;
+        padding: 20px 22px;
+        box-shadow: 0 4px 16px rgba(30, 24, 54, 0.04);
+      }
+      .diagram-wrap {
+        overflow-x: auto;
+        padding: 6px 0;
+      }
+      .diagram-wrap svg {
+        display: block;
+        margin: 0 auto;
+        max-width: 100%;
+        height: auto;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--edge);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        display: inline-block;
+      }
+
+      /* Interactive Trace Simulator */
+      .sim-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .sim-tab {
+        border: 1px solid var(--edge);
+        background: #faf9fd;
+        color: #464159;
+        border-radius: 9px;
+        padding: 8px 12px;
+        font-size: 12.5px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: all 0.14s ease;
+      }
+      .sim-tab:hover {
+        border-color: #c5b6f3;
+        background: var(--violet-soft);
+      }
+      .sim-tab.active {
+        background: var(--violet);
+        border-color: var(--violet);
+        color: #fff;
+      }
+      .sim-tab .tag-bad {
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.22);
+        margin-left: 4px;
+      }
+      .sim-tab:not(.active) .tag-bad {
+        background: var(--red-soft);
+        color: var(--red);
+      }
+      .sim-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      .sim-title {
+        font-size: 15.5px;
+        font-weight: 800;
+        margin: 0 0 4px;
+      }
+      .sim-desc {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .mode-toggle {
+        display: inline-flex;
+        background: #f0eef7;
+        padding: 3px;
+        border-radius: 9px;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+      .mode-toggle button {
+        border: none;
+        background: transparent;
+        padding: 6px 12px;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #59546c;
+        cursor: pointer;
+      }
+      .mode-toggle button.active-safe {
+        background: var(--green-soft);
+        color: var(--green);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+      .mode-toggle button.active-bug {
+        background: var(--red-soft);
+        color: var(--red);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+      .timeline {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .step-btn {
+        text-align: left;
+        border: 1.5px solid var(--edge);
+        background: #fff;
+        border-radius: 10px;
+        padding: 9px 11px;
+        cursor: pointer;
+        transition: all 0.14s ease;
+      }
+      .step-btn:hover {
+        border-color: #b7a4f3;
+      }
+      .step-btn.current {
+        border-color: var(--violet);
+        background: var(--violet-soft);
+      }
+      .step-btn.violation {
+        border-color: var(--red);
+        background: var(--red-soft);
+      }
+      .step-btn .st-num {
+        font-size: 10.5px;
+        font-weight: 800;
+        color: var(--muted);
+        text-transform: uppercase;
+      }
+      .step-btn.violation .st-num {
+        color: var(--red);
+      }
+      .step-btn .st-action {
+        font-size: 12px;
+        font-weight: 700;
+        margin-top: 2px;
+        color: var(--ink);
+      }
+      .sim-detail {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 14px;
+      }
+      .state-box {
+        border: 1px solid var(--edge);
+        border-radius: 11px;
+        padding: 14px 16px;
+        background: #fbfafe;
+      }
+      .state-box h3 {
+        margin: 0 0 10px;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 9px;
+        border-radius: 999px;
+      }
+      .pill.ok {
+        background: var(--green-soft);
+        color: var(--green);
+      }
+      .pill.bad {
+        background: var(--red-soft);
+        color: var(--red);
+      }
+      .pill.warn {
+        background: var(--amber-soft);
+        color: var(--amber);
+      }
+      .pill.teal {
+        background: var(--teal-soft);
+        color: var(--teal);
+      }
+      .kv-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      .kv-table th,
+      .kv-table td {
+        text-align: left;
+        padding: 5px 8px;
+        border-bottom: 1px solid #eceaf3;
+        vertical-align: top;
+      }
+      .kv-table th {
+        width: 128px;
+        color: var(--muted);
+        font-weight: 600;
+        font-family: var(--mono);
+        font-size: 11.5px;
+      }
+      .kv-table td {
+        font-family: var(--mono);
+        font-size: 11.5px;
+      }
+      .dock-preview {
+        margin-top: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #fff;
+        border: 1px solid var(--edge);
+      }
+      .mock-dock {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .mock-tool {
+        padding: 5px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--edge);
+        background: #fff;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #555068;
+      }
+      .mock-tool.armed {
+        background: var(--violet-soft);
+        border-color: var(--violet);
+        color: #5332b8;
+      }
+      .mock-tool.disabled {
+        opacity: 0.35;
+        background: #f4f3f7;
+        text-decoration: line-through;
+      }
+      .mock-tool.bug-enabled {
+        background: var(--red-soft);
+        border-color: var(--red);
+        color: var(--red);
+      }
+      .explain-box {
+        border: 1px solid var(--edge);
+        border-radius: 11px;
+        padding: 14px 16px;
+        background: #fff;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .explain-box.is-bad {
+        border-color: #f3b3c4;
+        background: #fff8fa;
+      }
+      .explain-box h3 {
+        margin: 0;
+        font-size: 13.5px;
+      }
+      .explain-box p {
+        margin: 0;
+        font-size: 12.5px;
+        color: #3f3b50;
+      }
+      .code-chip {
+        background: #1f1c2e;
+        color: #eceaf8;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font: 11.5px/1.55 var(--mono);
+        white-space: pre-wrap;
+        overflow-x: auto;
+        margin: 0;
+      }
+      .nav-controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 12px;
+      }
+      .nav-btn {
+        border: 1px solid var(--edge);
+        background: #fff;
+        color: var(--ink);
+        border-radius: 8px;
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .nav-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .nav-btn.primary {
+        background: var(--violet);
+        border-color: var(--violet);
+        color: #fff;
+      }
+
+      /* Invariant Mapping Table */
+      .inv-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .inv-card {
+        border: 1px solid var(--edge);
+        border-radius: 12px;
+        padding: 14px 16px;
+        background: #fff;
+      }
+      .inv-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .inv-name {
+        font: 700 13px/1.2 var(--mono);
+        color: #4f31a8;
+      }
+      .inv-formula {
+        background: #f6f5fb;
+        border: 1px solid #e7e4f2;
+        border-radius: 7px;
+        padding: 7px 9px;
+        font: 11px/1.45 var(--mono);
+        color: #2c283e;
+        margin: 6px 0 8px;
+        overflow-x: auto;
+      }
+      .inv-desc {
+        font-size: 12.5px;
+        color: #3f3b50;
+        margin: 0 0 8px;
+      }
+      .inv-impl {
+        font-size: 11.5px;
+        color: var(--teal);
+        background: var(--teal-soft);
+        border-radius: 7px;
+        padding: 6px 9px;
+      }
+      .inv-impl code {
+        font-family: var(--mono);
+        font-weight: 700;
+      }
+
+      /* Boundaries */
+      .boundary-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .boundary-box {
+        border: 1px solid var(--edge);
+        border-radius: 12px;
+        padding: 14px 16px;
+        background: #fff;
+      }
+      .boundary-box h3 {
+        margin: 0 0 8px;
+        font-size: 14px;
+      }
+      .boundary-box ul {
+        margin: 0;
+        padding-left: 18px;
+        font-size: 12.5px;
+        color: #413d52;
+      }
+      .boundary-box li {
+        margin-bottom: 6px;
+      }
+      @media (max-width: 860px) {
+        .metrics,
+        .sim-detail,
+        .inv-grid,
+        .boundary-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="hero">
+        <span class="hero-eyebrow">TLA+ 形式検証レポート · model/InspectTool.tla</span>
+        <h1>「要素を調べる (I)」ツールを Undo のように制御するための TLA+ 経路＆対策解説</h1>
+        <p>
+          レイアウト解析を下部ツールドックへ統合する際、「解析できない画面では確実に
+          <code>disabled</code>
+          にする」「古い非同期応答や候補切替で状態が壊れない」ことを TLC で全状態探索しました。
+          モデル上の全経路・反例・実コードでの対策をインタラクティブに確認できます。
+        </p>
+        <div class="metrics">
+          <div class="metric">
+            <div class="metric-val">1,544,276</div>
+            <div class="metric-label">TLC 生成状態数（深さ 15）</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val">173,394</div>
+            <div class="metric-label">探索した固有状態数</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val ok">0 エラー</div>
+            <div class="metric-label">Safety 4 種 ＋ Liveness 2 種</div>
+          </div>
+          <div class="metric">
+            <div class="metric-val">4 条件</div>
+            <div class="metric-label">実装で必須と判明したガード</div>
+          </div>
+        </div>
+      </header>
+
+      <!-- 1. State Machine SVG -->
+      <h2><span class="step-num">1</span> 状態遷移の全体マップ（プレビュー判定 × ドックツール）</h2>
+      <section class="card">
+        <div class="diagram-wrap">
+          <svg
+            viewBox="0 0 1020 355"
+            width="1020"
+            height="355"
+            role="img"
+            aria-label="InspectTool 状態遷移図"
+          >
+            <defs>
+              <marker
+                id="arr"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0L10 5L0 10Z" fill="#6b6580" />
+              </marker>
+              <marker
+                id="arr-ok"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0L10 5L0 10Z" fill="#166534" />
+              </marker>
+              <marker
+                id="arr-bad"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0L10 5L0 10Z" fill="#be2a56" />
+              </marker>
+              <marker
+                id="arr-v"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0L10 5L0 10Z" fill="#7652df" />
+              </marker>
+            </defs>
+
+            <!-- Left container: Preview DOM probe -->
+            <rect
+              x="14"
+              y="14"
+              width="626"
+              height="326"
+              rx="14"
+              fill="#fbfafe"
+              stroke="#dcd8ea"
+              stroke-width="1.5"
+            />
+            <text x="32" y="40" font-size="13" font-weight="800" fill="#4f31a8">
+              Preview.tsx — 候補ごとの DOM 接続プローブ（世代番号 epoch 付き）
+            </text>
+
+            <!-- Node: loading -->
+            <rect
+              x="38"
+              y="138"
+              width="142"
+              height="68"
+              rx="11"
+              fill="#f1f3f7"
+              stroke="#9aa2b2"
+              stroke-width="1.6"
+            />
+            <text
+              x="109"
+              y="166"
+              text-anchor="middle"
+              font-size="13"
+              font-weight="800"
+              fill="#2d3340"
+            >
+              loading
+            </text>
+            <text x="109" y="185" text-anchor="middle" font-size="10.5" fill="#5b6374">
+              onLoad 待ち / URL変更
+            </text>
+            <text
+              x="109"
+              y="198"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#b91c1c"
+            >
+              I ボタン: disabled
+            </text>
+
+            <!-- Node: checking -->
+            <rect
+              x="248"
+              y="218"
+              width="154"
+              height="72"
+              rx="11"
+              fill="#fffbeb"
+              stroke="#d97706"
+              stroke-width="1.6"
+            />
+            <text
+              x="325"
+              y="246"
+              text-anchor="middle"
+              font-size="13"
+              font-weight="800"
+              fill="#92400e"
+            >
+              checking
+            </text>
+            <text x="325" y="264" text-anchor="middle" font-size="10.5" fill="#92400e">
+              別オリジン応答待ち
+            </text>
+            <text
+              x="325"
+              y="279"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#b91c1c"
+            >
+              I ボタン: disabled
+            </text>
+
+            <!-- Node: ready -->
+            <rect
+              x="448"
+              y="66"
+              width="170"
+              height="84"
+              rx="11"
+              fill="#ecfdf3"
+              stroke="#16a34a"
+              stroke-width="2"
+            />
+            <text
+              x="533"
+              y="95"
+              text-anchor="middle"
+              font-size="14"
+              font-weight="800"
+              fill="#166534"
+            >
+              ready
+            </text>
+            <text x="533" y="114" text-anchor="middle" font-size="10.5" fill="#166534">
+              same-origin / bridge / snapshot
+            </text>
+            <text
+              x="533"
+              y="134"
+              text-anchor="middle"
+              font-size="11"
+              font-weight="800"
+              fill="#166534"
+            >
+              ✓ I ボタン: 有効
+            </text>
+
+            <!-- Node: unavailable -->
+            <rect
+              x="448"
+              y="218"
+              width="170"
+              height="78"
+              rx="11"
+              fill="#fdecef"
+              stroke="#d64e76"
+              stroke-width="1.8"
+            />
+            <text
+              x="533"
+              y="246"
+              text-anchor="middle"
+              font-size="13.5"
+              font-weight="800"
+              fill="#be2a56"
+            >
+              unavailable
+            </text>
+            <text x="533" y="264" text-anchor="middle" font-size="10.5" fill="#be2a56">
+              1.7s タイムアウト（未接続）
+            </text>
+            <text
+              x="533"
+              y="282"
+              text-anchor="middle"
+              font-size="10.5"
+              font-weight="700"
+              fill="#be2a56"
+            >
+              I ボタン: disabled
+            </text>
+
+            <!-- Edges inside Preview -->
+            <!-- loading -> ready (sameOrigin / snapshot) -->
+            <path
+              d="M 180 156 C 250 100, 355 96, 444 96"
+              fill="none"
+              stroke="#166534"
+              stroke-width="2"
+              marker-end="url(#arr-ok)"
+            />
+            <text
+              x="312"
+              y="88"
+              text-anchor="middle"
+              font-size="10.5"
+              font-weight="700"
+              fill="#166534"
+            >
+              同一オリジン onLoad / 静止画DOMマップ
+            </text>
+
+            <!-- loading -> checking (crossOrigin) -->
+            <path
+              d="M 155 206 C 180 245, 210 254, 244 254"
+              fill="none"
+              stroke="#92400e"
+              stroke-width="1.8"
+              marker-end="url(#arr)"
+            />
+            <text x="150" y="248" text-anchor="middle" font-size="10.5" fill="#78350f">
+              別オリジン onLoad
+            </text>
+
+            <!-- checking -> ready (bridge reply, same epoch) -->
+            <path
+              d="M 380 218 C 402 182, 424 152, 446 132"
+              fill="none"
+              stroke="#166534"
+              stroke-width="2"
+              marker-end="url(#arr-ok)"
+            />
+            <text
+              x="334"
+              y="162"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#166534"
+              stroke="#fbfafe"
+              stroke-width="4"
+              paint-order="stroke"
+            >
+              scope:view / readView応答
+            </text>
+            <text
+              x="334"
+              y="176"
+              text-anchor="middle"
+              font-size="9.5"
+              fill="#166534"
+              stroke="#fbfafe"
+              stroke-width="4"
+              paint-order="stroke"
+            >
+              (ep == 現在epoch のみ!)
+            </text>
+
+            <!-- checking -> unavailable (timeout, same epoch) -->
+            <path
+              d="M 402 256 L 444 256"
+              fill="none"
+              stroke="#be2a56"
+              stroke-width="2"
+              marker-end="url(#arr-bad)"
+            />
+            <text
+              x="423"
+              y="246"
+              text-anchor="middle"
+              font-size="9.5"
+              font-weight="700"
+              fill="#be2a56"
+            >
+              timeout
+            </text>
+
+            <!-- unavailable -> ready (SwitchToSnapshot) -->
+            <path
+              d="M 556 218 L 556 154"
+              fill="none"
+              stroke="#7652df"
+              stroke-width="2"
+              stroke-dasharray="5 3"
+              marker-end="url(#arr-v)"
+            />
+            <text
+              x="598"
+              y="186"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#5535b5"
+            >
+              静止画＋DOM
+            </text>
+            <text x="598" y="199" text-anchor="middle" font-size="9.5" fill="#5535b5">
+              切替で復旧
+            </text>
+
+            <!-- ready/unavailable -> loading (NavigateOrEditUrl / Revert) -->
+            <path
+              d="M 498 66 C 420 52, 140 52, 108 134"
+              fill="none"
+              stroke="#6b6580"
+              stroke-width="1.5"
+              stroke-dasharray="4 3"
+              marker-end="url(#arr)"
+            />
+            <text
+              x="292"
+              y="55"
+              text-anchor="middle"
+              font-size="10"
+              fill="#5b566e"
+              stroke="#fbfafe"
+              stroke-width="5"
+              paint-order="stroke"
+            >
+              iframe 内遷移 / URL 編集 / ライブへ戻す (epoch++ → 再検証)
+            </text>
+
+            <!-- Right container: Dock Tool State -->
+            <rect
+              x="660"
+              y="14"
+              width="346"
+              height="326"
+              rx="14"
+              fill="#ffffff"
+              stroke="#dcd8ea"
+              stroke-width="1.5"
+            />
+            <text x="678" y="40" font-size="13" font-weight="800" fill="#4f31a8">
+              App.tsx / DrawingTools — ツール状態
+            </text>
+
+            <!-- Node: select / draw -->
+            <rect
+              x="708"
+              y="76"
+              width="250"
+              height="72"
+              rx="11"
+              fill="#f6f5fb"
+              stroke="#9d96b8"
+              stroke-width="1.6"
+            />
+            <text
+              x="833"
+              y="105"
+              text-anchor="middle"
+              font-size="13"
+              font-weight="800"
+              fill="#2c283e"
+            >
+              select / rectangle / ...
+            </text>
+            <text x="833" y="125" text-anchor="middle" font-size="10.5" fill="#5f5a72">
+              通常の描画・選択モード（inspectMode = false）
+            </text>
+
+            <!-- Node: inspect -->
+            <rect
+              x="708"
+              y="218"
+              width="250"
+              height="82"
+              rx="11"
+              fill="#e9f6fa"
+              stroke="#137d9d"
+              stroke-width="2"
+            />
+            <text
+              x="833"
+              y="247"
+              text-anchor="middle"
+              font-size="13.5"
+              font-weight="800"
+              fill="#0e6985"
+            >
+              inspectMode = true (I)
+            </text>
+            <text x="833" y="266" text-anchor="middle" font-size="10.5" fill="#0e6985">
+              注釈 / 診断タブを開いたまま要素計測
+            </text>
+            <text
+              x="833"
+              y="283"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#0e6985"
+            >
+              必ず probe[active] == ready ∧ !editing
+            </text>
+
+            <!-- select -> inspect -->
+            <path
+              d="M 782 148 L 782 214"
+              fill="none"
+              stroke="#137d9d"
+              stroke-width="2"
+              marker-end="url(#arr-v)"
+            />
+            <text
+              x="724"
+              y="179"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#5535b5"
+            >
+              I 押下 / クリック
+            </text>
+            <text x="724" y="192" text-anchor="middle" font-size="9.5" fill="#5535b5">
+              (canInspect 時のみ)
+            </text>
+
+            <!-- inspect -> select (NormalizeTool) -->
+            <path
+              d="M 884 218 L 884 152"
+              fill="none"
+              stroke="#be2a56"
+              stroke-width="2"
+              marker-end="url(#arr-bad)"
+            />
+            <text
+              x="942"
+              y="174"
+              text-anchor="middle"
+              font-size="10"
+              font-weight="700"
+              fill="#be2a56"
+            >
+              NormalizeTool
+            </text>
+            <text x="942" y="187" text-anchor="middle" font-size="9.2" fill="#be2a56">
+              候補切替/未接続/Esc
+            </text>
+            <text x="942" y="199" text-anchor="middle" font-size="9.2" fill="#be2a56">
+              注釈OFF/エディタ開
+            </text>
+
+            <!-- Bridge arrow between Preview ready and Dock -->
+            <path
+              d="M 618 108 L 702 108"
+              fill="none"
+              stroke="#16a34a"
+              stroke-width="1.8"
+              stroke-dasharray="4 3"
+              marker-end="url(#arr-ok)"
+            />
+            <text
+              x="660"
+              y="99"
+              text-anchor="middle"
+              font-size="9.5"
+              font-weight="700"
+              fill="#166534"
+            >
+              canInspect
+            </text>
+          </svg>
+        </div>
+        <div class="legend">
+          <span
+            ><i class="dot" style="background: #16a34a"></i> 解析可能（<code>I</code> 有効）</span
+          >
+          <span
+            ><i class="dot" style="background: #d97706"></i> 非同期プローブ中（<code>I</code>
+            無効）</span
+          >
+          <span
+            ><i class="dot" style="background: #d64e76"></i> 解析不可 / 自動解除（<code>I</code>
+            無効）</span
+          >
+          <span><i class="dot" style="background: #7652df"></i> ユーザー操作・静止画復旧</span>
+        </div>
+      </section>
+
+      <!-- 2. Interactive Path & Counterexample Simulator -->
+      <h2><span class="step-num">2</span> 危険な経路と対策シミュレーター（ステップ再生）</h2>
+      <section class="card">
+        <div class="sim-tabs" id="sim-tabs" role="tablist"></div>
+
+        <div class="sim-header">
+          <div>
+            <div class="sim-title" id="sim-title"></div>
+            <p class="sim-desc" id="sim-desc"></p>
+          </div>
+          <div class="mode-toggle" id="mode-toggle" aria-label="対策あり・なしの比較">
+            <button type="button" id="btn-safe">対策あり（本番実装）</button>
+            <button type="button" id="btn-bug">対策なし（TLC 反例）</button>
+          </div>
+        </div>
+
+        <div class="timeline" id="timeline"></div>
+
+        <div class="sim-detail">
+          <div class="state-box">
+            <h3>
+              <span>TLA+ 状態スナップショット</span>
+              <span class="pill" id="state-pill"></span>
+            </h3>
+            <table class="kv-table" id="kv-table"></table>
+            <div class="dock-preview">
+              <span style="font-size: 11.5px; color: var(--muted); font-weight: 600"
+                >下部ドックの見た目:</span
+              >
+              <div class="mock-dock" id="mock-dock"></div>
+            </div>
+          </div>
+
+          <div class="explain-box" id="explain-box">
+            <h3 id="explain-head"></h3>
+            <p id="explain-body"></p>
+            <pre class="code-chip" id="explain-code"></pre>
+          </div>
+        </div>
+
+        <div class="nav-controls">
+          <button type="button" class="nav-btn" id="prev-step">← 前のステップ</button>
+          <span
+            id="step-counter"
+            style="font-size: 12px; color: var(--muted); font-weight: 700"
+          ></span>
+          <button type="button" class="nav-btn primary" id="next-step">次のステップ →</button>
+        </div>
+      </section>
+
+      <!-- 3. Invariant <-> Code Mapping -->
+      <h2><span class="step-num">3</span> TLA+ の 6 性質 ⇄ 実コードでの対策一覧</h2>
+      <div class="inv-grid">
+        <article class="inv-card">
+          <div class="inv-head">
+            <span class="inv-name">1. NoFalseEnable / NoFalseReady</span>
+            <span class="pill ok">Safety · 通過</span>
+          </div>
+          <div class="inv-formula">
+            CanInspect =&gt; GroundTruthInspectable(active) \A v \in Variants : probe[v] = "ready"
+            =&gt; GroundTruthInspectable(v)
+          </div>
+          <p class="inv-desc">
+            <code>I</code> ボタンが押せる状態のときは、現在表示中のページが本当に DOM
+            解析できることを保証します。ブリッジ無しページやロード中に誤って有効化しません。
+          </p>
+          <div class="inv-impl">
+            対策: <code>Preview.tsx</code> の <code>probeEpochRef</code>（世代一致チェック）＋
+            <code>loadedUrlRef</code>（新 URL の <code>onLoad</code> 完了まで
+            <code>loading</code> 固定）。
+          </div>
+        </article>
+
+        <article class="inv-card">
+          <div class="inv-head">
+            <span class="inv-name">2. ToolNeverArmedWhenDisabled</span>
+            <span class="pill ok">Safety · 通過</span>
+          </div>
+          <div class="inv-formula">tool = "inspect" =&gt; CanInspect</div>
+          <p class="inv-desc">
+            ボタンが <code>disabled</code> になったのに内部状態だけ
+            <code>inspectMode = true</code> のまま取り残される事故や、キーボード
+            <code>I</code> で無効状態をすり抜ける事故を防ぎます。
+          </p>
+          <div class="inv-impl">
+            対策: <code>App.tsx</code> の <code>NormalizeTool</code>（<code>useEffect</code>
+            による即時自動解除）＋ <code>toggleInspectMode</code> 先頭の
+            <code>if (!canInspect) return;</code>。
+          </div>
+        </article>
+
+        <article class="inv-card">
+          <div class="inv-head">
+            <span class="inv-name">3. InspectClickAlwaysValid</span>
+            <span class="pill ok">Safety · 通過</span>
+          </div>
+          <div class="inv-formula">
+            InspectClick(v) =&gt; GroundTruthInspectable(v) lastInspectOk = TRUE
+          </div>
+          <p class="inv-desc">
+            複数候補キャンバスで「候補 A（解析可）で <code>I</code> を選択したまま、候補
+            B（解析不可）をクリック」しても、B に失敗する解析処理を発火させません。
+          </p>
+          <div class="inv-impl">
+            対策: <code>App.tsx</code> で各 <code>&lt;Preview&gt;</code> ごとに
+            <code
+              >inspect={inspectMode &amp;&amp; inspectCapByVariant[v.id]?.state === "ready"}</code
+            >
+            とカード単位ガード。
+          </div>
+        </article>
+
+        <article class="inv-card">
+          <div class="inv-head">
+            <span class="inv-name">4. ProbeAlwaysResolves / EventuallyEnables</span>
+            <span class="pill teal">Liveness · 通過</span>
+          </div>
+          <div class="inv-formula">
+            [](probe[v] \in {"loading","checking"} ~&gt; probe[v] \in {"ready","unavailable"})
+          </div>
+          <p class="inv-desc">
+            「確認中…」のままボタンが永久に押せなくなるデッドロック／停滞がないことを証明。同一オリジン・ブリッジ有り・静止画切替はいずれも確実に有効化します。
+          </p>
+          <div class="inv-impl">
+            対策: <code>frame-api.ts</code> の 1.7 秒タイムアウト保証＋<code>scope:view</code>
+            受信時の即時 <code>ready</code> 昇格＋静止画切替時の即時 <code>ready</code>。
+          </div>
+        </article>
+      </div>
+
+      <!-- 4. Recovery & Model Boundaries -->
+      <h2><span class="step-num">4</span> 復旧ルートとモデルの境界（ブラウザの現実的な前提）</h2>
+      <div class="boundary-grid">
+        <section class="boundary-box">
+          <h3>解析不可（disabled）になったときの復旧ルート</h3>
+          <ul>
+            <li>
+              <strong>別オリジン・ブリッジ未接続</strong>: 下部ドックの <code>I</code> は
+              <code>disabled</code> になり、右インスペクター上部のレイアウト枠に
+              <strong>「DOM 未接続」</strong> が出ます。
+            </li>
+            <li>
+              <strong>復旧 A（ワンクリック）</strong>: レイアウト枠内の
+              <strong>「静止画＋DOM 解析に切替」</strong> を押すと、裏の Playwright が静止画＋DOM
+              マップを取得し、<code>SwitchToSnapshot</code> 遷移で即 <code>ready</code>（<code
+                >I</code
+              >
+              有効）になります。
+            </li>
+            <li>
+              <strong>復旧 B（ライブのまま）</strong>: 対象アプリに
+              <code>scope-bridge.js</code> を入れると、ロード直後の
+              <code>scope:view</code> で自動認識されて <code>ready</code> になります。
+            </li>
+          </ul>
+        </section>
+
+        <section class="boundary-box">
+          <h3>TLA+ モデルの前提・境界（事前に見抜けない唯一のケース）</h3>
+          <ul>
+            <li>
+              <strong>初回判定の最大 ~1.7 秒</strong>:
+              別オリジンページにブリッジが無いことは「応答が来ないこと」でしか分からないため、ロード後
+              ~1.7 秒は安全側に倒して <code>checking</code>（<code>disabled</code>）にします。
+            </li>
+            <li>
+              <strong><code>&lt;canvas&gt;</code> / WebGL / 入れ子別オリジン iframe の中身</strong>:
+              ページ自体は DOM 解析できるため
+              <code>I</code> は有効になりますが、キャンバス内部の描画要素までは DOM
+              上に存在しないため外側の <code>&lt;canvas&gt;</code> 要素が返ります。
+            </li>
+            <li>
+              <strong>X-Frame-Options / CSP で埋め込み拒否された場合</strong>:
+              ブラウザのエラー画面は別オリジン扱いとなり応答しないため、安全に
+              <code>unavailable</code>（<code>disabled</code>）へ落ちます。
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const SCENARIOS = [
+        {
+          id: "stale-probe",
+          tab: "① 旧応答の遅着レース",
+          badge: "TLC 5歩反例",
+          title:
+            "ブリッジ有り → ブリッジ無し別オリジンへ遷移した直後に、旧ページの応答が遅れて届く経路",
+          desc: "TLA+ 対照モデル（NaiveStaleProbe.tla）で実際に 5 ステップ反例として検出された最も危険な非同期レースです。",
+          hasBugMode: true,
+          safe: [
+            {
+              action: "初期状態 (ep=0)",
+              kindA: "crossBridged",
+              epochA: 0,
+              probeA: "loading",
+              inFlight: "なし",
+              tool: "select",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "安全 · ロード待ち",
+              head: "別オリジン（ブリッジ有り）の読み込み開始",
+              body: "まだ iframe の onLoad が終わっていないため probe[A] = loading、I ボタンは disabled です。",
+              code: "loadedUrlRef.current !== p.variant.url\n=> reportCap({ state: 'loading', source: null });",
+            },
+            {
+              action: "IframeLoad(A) 発火",
+              kindA: "crossBridged",
+              epochA: 0,
+              probeA: "checking",
+              inFlight: "{ (A, ep=0, ready) }",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "確認中 · プローブ送信",
+              head: "世代 ep=0 で readView プローブを送信",
+              body: "クロスオリジンなので checking に遷移し、ep=0 の応答を待ちます。この応答が届く前に次の遷移が起きます。",
+              code: "const myEpoch = ++probeEpochRef.current; // 1\nreadView(el).then(v => { if (!aborted) reportCap('ready'); });",
+            },
+            {
+              action: "URL 編集 → 未接続サイト (ep=1)",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "loading",
+              inFlight: "{ (A, ep=0, ready) } ← 旧応答が残存",
+              tool: "select",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "安全 · epoch 更新",
+              head: "NavigateOrEditUrl: epoch を 0 → 1 へ進め、旧プローブを abort",
+              body: "ユーザーがブリッジの無い外部 URL に変更。React effect cleanup が scope.abort() を呼び、probeEpochRef もインクリメントされます。",
+              code: "return () => { scope.abort(); };\n// 次の effect で myEpoch = ++probeEpochRef.current (= 2)",
+            },
+            {
+              action: "新サイト onLoad (ep=1)",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "checking",
+              inFlight: "{ (ep=0, ready), (ep=1, unavailable) }",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "確認中 · 新旧2応答が並走",
+              head: "新ページも checking に入り、ネットワーク上で旧応答と競合",
+              body: "ここで問題が発生しやすくなります。古い ep=0 の ready 応答が、新しい ep=1 のタイムアウトより先に届いてしまいます。",
+              code: "// 旧プローブ(ep=0) の Promise と新プローブ(ep=1) の Promise が同時に存在",
+            },
+            {
+              action: "旧応答 (ep=0) が到着 → 破棄!",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "checking → unavailable",
+              inFlight: "{ (ep=1, unavailable) } → 完了",
+              tool: "select",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ NoFalseEnable 維持",
+              head: "対策あり: m.ep (0) ≠ epoch[A] (1) のため旧応答を完全無視",
+              body: "旧応答は破棄され、新ページ（ep=1）のタイムアウト結果 unavailable が正しく反映されます。I ボタンは一貫して disabled のまま保たれます。",
+              code: "if (scope.signal.aborted || probeEpochRef.current !== myEpoch) return;\n// ep=0 の ready は破棄 → ep=1 が unavailable 確定",
+            },
+          ],
+          bug: [
+            {
+              action: "初期状態 (ep=0)",
+              kindA: "crossBridged",
+              epochA: 0,
+              probeA: "loading",
+              inFlight: "なし",
+              tool: "select",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "初期状態",
+              head: "同じ初期状態からスタート",
+              body: "世代チェックを忘れた Naive 実装で、同じ操作順をたどります。",
+              code: "// Naive 実装: probeEpochRef / AbortController チェックなし",
+            },
+            {
+              action: "IframeLoad(A) 発火",
+              kindA: "crossBridged",
+              epochA: 0,
+              probeA: "checking",
+              inFlight: "{ (A, ep=0, ready) }",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "プローブ送信",
+              head: "旧ページ向けのプローブを送信",
+              body: "ブリッジ有りページが ready を返す準備をしています。",
+              code: "readView(el).then(() => setCap('ready')); // キャンセルされない",
+            },
+            {
+              action: "URL 編集 → 未接続サイト (ep=1)",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "loading",
+              inFlight: "{ (A, ep=0, ready) }",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "旧応答が宙に浮いたまま",
+              head: "未接続の別オリジンへ切り替え",
+              body: "見た目は新サイトに切り替わっていますが、ep=0 の Promise は生きたままです。",
+              code: "// URL が変わっても旧 Promise のコールバックが生きている",
+            },
+            {
+              action: "新サイト onLoad (ep=1)",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "checking",
+              inFlight: "{ (ep=0, ready), (ep=1, unavailable) }",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "新サイトが checking へ",
+              head: "新サイトが checking になった瞬間が致命的",
+              body: "probe[A] === 'checking' を満たすため、世代を見ない実装は旧応答を受け入れてしまいます。",
+              code: '/* NaiveStaleProbe.tla */\nvalid == probe[m.v] = "checking"  \\* m.ep = epoch[m.v] が抜けている!',
+            },
+            {
+              action: "💥 旧応答 (ep=0) を誤採用!",
+              kindA: "crossNoBridge（解析不可!）",
+              epochA: 1,
+              probeA: "ready（誤判定!!）",
+              inFlight: "{ (ep=1, unavailable) }",
+              tool: "select",
+              canInspect: true,
+              bugEnabled: true,
+              verdict: "bad",
+              verdictText: "✗ Invariant NoFalseEnable 違反!",
+              head: "TLC が検出した反例: 解析不可ページで I ボタンが有効化!",
+              body: "実態は crossNoBridge なのに probe[A] が ready になり、ユーザーは I を押せてしまいクリック後に 1.7 秒待ってエラーになります。",
+              code: 'Error: Invariant NoFalseEnable is violated.\nState 5: kind = (A :> "crossNoBridge") /\\ probe = (A :> "ready")',
+            },
+          ],
+        },
+        {
+          id: "multi-candidate",
+          tab: "② 複数候補キャンバス衝突",
+          title: "候補 A（解析可）で I を選択したまま、候補 B（解析不可）をクリックする経路",
+          desc: "複数候補が並ぶキャンバス上で、解析できるカードとできないカードが混在するときの安全性を検証しました。",
+          hasBugMode: false,
+          safe: [
+            {
+              action: "候補 A がアクティブ",
+              kindA: "A: sameOrigin / B: crossNoBridge",
+              epochA: "A:1 / B:1",
+              probeA: "A: ready / B: unavailable",
+              inFlight: "なし",
+              tool: "select",
+              canInspect: true,
+              verdict: "ok",
+              verdictText: "A 選択中 · I 有効",
+              head: "キャンバス上に解析可 (A) と解析不可 (B) が同居",
+              body: "アクティブ候補は A（ready）なので、下部ドックの I ボタンは有効です。",
+              code: "canInspect = !anchoredMark && activeInspectCap.state === 'ready'; // true",
+            },
+            {
+              action: "ドックで I を選択",
+              kindA: "A: sameOrigin / B: crossNoBridge",
+              epochA: "A:1 / B:1",
+              probeA: "A: ready / B: unavailable",
+              inFlight: "なし",
+              tool: "inspect",
+              canInspect: true,
+              verdict: "teal",
+              verdictText: "inspect 選択中",
+              head: "A のカードだけ Overlay が inspect=true になる",
+              body: "ここが重要: ツールが inspect でも、カード B の Overlay には自身の probe[B] を見て inspect=false を渡します。",
+              code: "// App.tsx: カード単位ガード\ninspect={inspectMode && inspectCapByVariant[v.id]?.state === 'ready'}",
+            },
+            {
+              action: "候補 B を直接クリック",
+              kindA: "active = B (crossNoBridge)",
+              epochA: "A:1 / B:1",
+              probeA: "A: ready / B: unavailable",
+              inFlight: "なし",
+              tool: "select（自動解除!）",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ 誤解析なし ＋ 自動解除",
+              head: "B の解析は発火せず、B をアクティブ化しつつ I を自動解除",
+              body: "1) B の Overlay は inspect=false なので onInspect(B) は一切呼ばれない（InspectClickAlwaysValid）。2) active が B に変わった瞬間に NormalizeTool が inspectMode を false へ戻し、I ボタンが disabled になる（ToolNeverArmedWhenDisabled）。",
+              code: "useEffect(() => {\n  if (inspectMode && activeInspectCap.state !== 'ready') setInspectMode(false);\n}, [inspectMode, activeInspectCap.state]);",
+            },
+          ],
+        },
+        {
+          id: "url-commit-race",
+          tab: "③ URL 変更直後の旧 DOM 罠",
+          title:
+            "同一オリジンから別オリジンへ URL を変えた瞬間、旧 iframe の localWindow が一瞬残る経路",
+          desc: "React の effect 実行とブラウザの iframe ナビゲーション開始のズレで起きる実ブラウザ特有の落とし穴です。",
+          hasBugMode: false,
+          safe: [
+            {
+              action: "同一オリジン表示中",
+              kindA: "sameOrigin (/counter/)",
+              epochA: 1,
+              probeA: "ready",
+              inFlight: "loadedUrl = /counter/",
+              tool: "inspect",
+              canInspect: true,
+              verdict: "ok",
+              verdictText: "ready · 計測中",
+              head: "現在は同一オリジン (/counter/) で解析可能",
+              body: "iframe の contentWindow は同一オリジンの Document を保持しています。",
+              code: "loadedUrlRef.current === '/counter/' && localWindow(el) !== null",
+            },
+            {
+              action: "URL を外部サイトへ変更",
+              kindA: "crossNoBridge (https://...)",
+              epochA: 2,
+              probeA: "loading（即リセット）",
+              inFlight: "loadedUrl ≠ variant.url",
+              tool: "select（自動解除）",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ 旧 localWindow を遮断",
+              head: "ブラウザが旧 DOM を破棄する前でも loadedUrlRef 不一致で即 loading",
+              body: "React が iframe.src を書き換えた直後の effect では、ブラウザがまだ /counter/ の Window を持っている場合があります。loadedUrlRef.current === p.variant.url を条件にすることで、新 URL の onLoad が来るまで絶対に ready にしません。",
+              code: "const loadedCurrent = loadedUrlRef.current === p.variant.url && epoch > 0;\nconst win = loadedCurrent ? localWindow(el) : null;",
+            },
+            {
+              action: "新 URL の onLoad → 判定確定",
+              kindA: "crossNoBridge",
+              epochA: 2,
+              probeA: "checking → unavailable",
+              inFlight: "loadedUrl = 新 URL",
+              tool: "select",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ 正しく disabled 維持",
+              head: "新 URL ロード後にブリッジ確認し、未接続なら unavailable で確定",
+              body: "一度も誤って ready になることなく、確実に disabled のまま未接続状態へ到達します。",
+              code: "onLoad: loadedUrlRef.current = p.variant.url; reloaded(n => n + 1);",
+            },
+          ],
+        },
+        {
+          id: "snapshot-undo",
+          tab: "④ 静止画切替 ⇄ ライブ Undo",
+          title:
+            "未接続サイトを「静止画＋DOM 解析」で復旧し、そのあとライブ表示へ戻す（Undo 含む）経路",
+          desc: "スナップショット化による復旧（Liveness）と、ライブ復帰時の即時自動解除（Safety）の両方向を検証しました。",
+          hasBugMode: false,
+          safe: [
+            {
+              action: "未接続サイト (disabled)",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "unavailable",
+              inFlight: "なし",
+              tool: "select",
+              canInspect: false,
+              verdict: "warn",
+              verdictText: "DOM 未接続 · I 無効",
+              head: "レイアウト枠に「静止画＋DOM 解析に切替」を案内",
+              body: "I ボタンは Undo のように押せませんが、インスペクター上部のレイアウト枠から 1 クリックで復旧できます。",
+              code: "// Inspector.tsx\ninspectCapability.state === 'unavailable' => 復旧ボタン表示",
+            },
+            {
+              action: "SwitchToSnapshot 実行",
+              kindA: "snapshot (domMapUrl あり)",
+              epochA: 2,
+              probeA: "ready (snapshot)",
+              inFlight: "なし",
+              tool: "inspect（選択可能!）",
+              canInspect: true,
+              verdict: "ok",
+              verdictText: "✓ 即 ready · I 有効化",
+              head: "Playwright が静止画＋DOM マップを取得し、即座に I が有効化",
+              body: "snapshot.domMapUrl が付いた時点で Preview が { state: 'ready', source: 'snapshot' } を報告し、I で要素計測できるようになります。",
+              code: "if (snapshot) {\n  reportCap(snapshot.domMapUrl ? { state: 'ready', source: 'snapshot' } : ...);\n}",
+            },
+            {
+              action: "ライブ表示へ戻す / Undo",
+              kindA: "crossNoBridge",
+              epochA: 3,
+              probeA: "loading → unavailable",
+              inFlight: "再プローブ",
+              tool: "select（自動解除!）",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ ツール自動解除",
+              head: "ライブ iframe へ戻った瞬間に loading へ落ち、inspectMode を自動解除",
+              body: "I を選んだまま Undo でライブへ戻しても、epoch が進んで loading になり、NormalizeTool がツールを select に戻します。",
+              code: "// snapshot が undefined に変化 → effect 再実行 → loading → NormalizeTool",
+            },
+          ],
+        },
+        {
+          id: "shortcut-editor",
+          tab: "⑤ キーボード I・エディタ割り込み",
+          title:
+            "disabled 中のキーボード I 押下や、注釈エディタ起動・注釈モード OFF の割り込み経路",
+          desc: "UI ボタンの disabled だけでは防げないキーボードショートカットやモーダル遷移の抜け道を塞ぎます。",
+          hasBugMode: false,
+          safe: [
+            {
+              action: "未接続画面でキーボード I を押す",
+              kindA: "crossNoBridge",
+              epochA: 1,
+              probeA: "unavailable",
+              inFlight: "なし",
+              tool: "select（拒否!）",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ ショートカットもブロック",
+              head: "ボタンと同じ canInspect ガードで I キーを無視",
+              body: "toggleInspectMode() の先頭で if (!canInspect) return; をチェックするため、ボタンが disabled なときにキーボードから裏口起動できません。",
+              code: "if (action === 'inspect') toggleInspectMode();\n// toggleInspectMode: if (!canInspect) return;",
+            },
+            {
+              action: "解析可画面で I →「この要素に注釈」",
+              kindA: "sameOrigin (editing = true)",
+              epochA: 1,
+              probeA: "ready (anchoredMark 開)",
+              inFlight: "なし",
+              tool: "select（自動解除）",
+              canInspect: false,
+              verdict: "ok",
+              verdictText: "✓ 編集中は I 無効＆解除",
+              head: "注釈エディタが開いたら I を無効化し、図形追加・編集に集中",
+              body: "canInspect = !anchoredMark && activeInspectCap.state === 'ready' なので、エディタが開くと自動で inspectMode が解除され、保存・キャンセル後に再び I が有効に戻ります。",
+              code: "const canInspect = !anchoredMark && activeInspectCap.state === 'ready';",
+            },
+            {
+              action: "注釈モード OFF (M キー) または Esc",
+              kindA: "sameOrigin (Interact)",
+              epochA: 1,
+              probeA: "ready",
+              inFlight: "なし",
+              tool: "select（解除）",
+              canInspect: true,
+              verdict: "ok",
+              verdictText: "✓ ライブ操作を邪魔しない",
+              head: "操作モード切替や Esc で即座に inspectMode を解除",
+              body: "ライブプレビューを操作したいときに計測モードが残らず、Esc でもいつでも選択ツールへ戻れます。",
+              code: "if (inspectMode && !annotate) setInspectMode(false);\nif (k === 'escape') { setInspectMode(false); setTool('select'); }",
+            },
+          ],
+        },
+      ];
+
+      let activeScenario = 0;
+      let mode = "safe";
+      let stepIdx = 0;
+
+      const tabsEl = document.getElementById("sim-tabs");
+      const titleEl = document.getElementById("sim-title");
+      const descEl = document.getElementById("sim-desc");
+      const modeToggleEl = document.getElementById("mode-toggle");
+      const btnSafe = document.getElementById("btn-safe");
+      const btnBug = document.getElementById("btn-bug");
+      const timelineEl = document.getElementById("timeline");
+      const statePillEl = document.getElementById("state-pill");
+      const kvTableEl = document.getElementById("kv-table");
+      const mockDockEl = document.getElementById("mock-dock");
+      const explainBoxEl = document.getElementById("explain-box");
+      const explainHeadEl = document.getElementById("explain-head");
+      const explainBodyEl = document.getElementById("explain-body");
+      const explainCodeEl = document.getElementById("explain-code");
+      const prevBtn = document.getElementById("prev-step");
+      const nextBtn = document.getElementById("next-step");
+      const counterEl = document.getElementById("step-counter");
+
+      function render() {
+        const sc = SCENARIOS[activeScenario];
+        if (!sc.hasBugMode) mode = "safe";
+        const steps = mode === "bug" && sc.bug ? sc.bug : sc.safe;
+        if (stepIdx >= steps.length) stepIdx = steps.length - 1;
+        const st = steps[stepIdx];
+
+        tabsEl.innerHTML = "";
+        SCENARIOS.forEach((item, i) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "sim-tab" + (i === activeScenario ? " active" : "");
+          b.innerHTML = item.tab + (item.badge ? `<span class="tag-bad">${item.badge}</span>` : "");
+          b.onclick = () => {
+            activeScenario = i;
+            mode = "safe";
+            stepIdx = 0;
+            render();
+          };
+          tabsEl.appendChild(b);
+        });
+
+        titleEl.textContent = sc.title;
+        descEl.textContent = sc.desc;
+        modeToggleEl.style.display = sc.hasBugMode ? "inline-flex" : "none";
+        btnSafe.className = mode === "safe" ? "active-safe" : "";
+        btnBug.className = mode === "bug" ? "active-bug" : "";
+
+        timelineEl.innerHTML = "";
+        steps.forEach((s, i) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className =
+            "step-btn" +
+            (i === stepIdx ? " current" : "") +
+            (s.verdict === "bad" ? " violation" : "");
+          b.innerHTML = `<div class="st-num">State ${i + 1}</div><div class="st-action">${s.action}</div>`;
+          b.onclick = () => {
+            stepIdx = i;
+            render();
+          };
+          timelineEl.appendChild(b);
+        });
+
+        statePillEl.className = "pill " + st.verdict;
+        statePillEl.textContent = st.verdictText;
+
+        kvTableEl.innerHTML = [
+          ["kind (実態)", st.kindA],
+          ["epoch (世代)", String(st.epochA)],
+          ["probe (UI認識)", st.probeA],
+          ["inFlight", st.inFlight],
+          ["tool", st.tool],
+          ["canInspect", st.canInspect ? "TRUE (有効)" : "FALSE (disabled)"],
+        ]
+          .map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`)
+          .join("");
+
+        const isInspectArmed = st.tool.startsWith("inspect");
+        const iClass = st.bugEnabled
+          ? "mock-tool bug-enabled"
+          : !st.canInspect
+            ? "mock-tool disabled"
+            : isInspectArmed
+              ? "mock-tool armed"
+              : "mock-tool";
+        mockDockEl.innerHTML = `
+          <span class="mock-tool ${!isInspectArmed ? "armed" : ""}">選択 (V)</span>
+          <span class="mock-tool">四角形 (R)</span>
+          <span class="${iClass}">要素を調べる (I)${!st.canInspect ? " [disabled]" : st.bugEnabled ? " [誤有効!]" : ""}</span>
+        `;
+
+        explainBoxEl.className = "explain-box" + (st.verdict === "bad" ? " is-bad" : "");
+        explainHeadEl.textContent = st.head;
+        explainBodyEl.textContent = st.body;
+        explainCodeEl.textContent = st.code;
+
+        prevBtn.disabled = stepIdx === 0;
+        nextBtn.disabled = stepIdx === steps.length - 1;
+        counterEl.textContent = `State ${stepIdx + 1} / ${steps.length}`;
+      }
+
+      btnSafe.onclick = () => {
+        mode = "safe";
+        render();
+      };
+      btnBug.onclick = () => {
+        mode = "bug";
+        stepIdx = SCENARIOS[activeScenario].bug.length - 1;
+        render();
+      };
+      prevBtn.onclick = () => {
+        if (stepIdx > 0) {
+          stepIdx--;
+          render();
+        }
+      };
+      nextBtn.onclick = () => {
+        const sc = SCENARIOS[activeScenario];
+        const steps = mode === "bug" && sc.bug ? sc.bug : sc.safe;
+        if (stepIdx < steps.length - 1) {
+          stepIdx++;
+          render();
+        }
+      };
+
+      render();
+    </script>
+  </body>
+</html>

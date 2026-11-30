@@ -18,7 +18,7 @@ test("workspace review is its own card and reopening it reuses a review frame", 
     "_parent",
   );
   await leaf.getByRole("link", { name: open, exact: true }).click();
-  await expect(leaf.locator(".gallery-grid .workspace-card")).toHaveCount(5);
+  await expect(leaf.locator(".gallery-grid .workspace-card")).toHaveCount(6);
   const [a, b, c, d] = await leaf.locator(".gallery-grid .feed-entry").evaluateAll((cards) =>
     cards.slice(0, 4).map((card) => {
       const { x, y } = card.getBoundingClientRect();

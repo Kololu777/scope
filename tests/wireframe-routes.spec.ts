@@ -42,7 +42,7 @@ test("creating a multi-route workspace opens all pages horizontally in infinite 
   // Add more routes directly from Infinite Canvas using "複数ルート追加".
   await page.getByRole("button", { name: "複数ルート追加" }).click();
   await expect(
-    page.getByRole("dialog", { name: "複数ルートを一括追加（ワイヤーフレーム）" }),
+    page.getByRole("dialog", { name: "複数ルートを一括追加", exact: true }),
   ).toBeVisible();
   await page.getByLabel("ルート一覧（1 行に 1 つ）").fill("/demo/?page=work\n/demo/?page=about");
   await page.getByRole("button", { name: "2 画面を追加" }).click();

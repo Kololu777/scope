@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Minimal zero-dependency MCP stdio server for reading Scope exports and reporting progress.
+import { verificationDiffLabel } from "./verification.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -66,6 +67,36 @@ const TOOLS = [
     },
   },
   {
+    name: "verify_export",
+    description:
+      "Re-capture the target app via local Playwright using the exact frozen viewport/scroll recipe of an export, returning Before vs After 1:1 mark crops, pixel diff ratios, diff highlights, and fresh console/network/a11y diagnostics so you can self-verify fixes before reporting done.",
+    inputSchema: {
+      type: "object",
+      required: ["exportId"],
+      properties: {
+        exportId: {
+          type: "string",
+          description: "Export ID returned by get_export or list_exports",
+        },
+        markIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional subset of annotation UUIDs to verify",
+        },
+        includeDiffImage: {
+          type: "boolean",
+          description:
+            "Include magenta diff-highlight PNG alongside Before/After crops (default true)",
+        },
+        origin: {
+          type: "string",
+          description:
+            "Optional Scope server origin (defaults to export origin or local Scope ports)",
+        },
+      },
+    },
+  },
+  {
     name: "report_feedback_status",
     description:
       "Update feedback card status ('doing' or 'done') and write the resolution summary directly into Scope so the user never has to type it manually. Works with either exportId or markIds (the UUIDs from exported/pasted prompts).",
@@ -88,6 +119,11 @@ const TOOLS = [
           items: { type: "string" },
           description:
             "Annotation UUID(s) to update. Required when exportId is omitted; optional subset when exportId is provided.",
+        },
+        autoVerify: {
+          type: "boolean",
+          description:
+            "When status is 'done', trigger/attach Before-After verification automatically if recipes exist (default true).",
         },
         origin: {
           type: "string",
@@ -162,7 +198,30 @@ async function postStatusToOrigin(origin, update) {
   }
 }
 
-async function notifyStatus(meta, status, summary, markIds, explicitOrigin) {
+async function postVerifyToOrigin(origin, payload) {
+  if (typeof origin !== "string" || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin))
+    return null;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 35_000);
+    const res = await fetch(`${origin}/api/pw/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { error: data?.error || `HTTP ${res.status}`, status: res.status };
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function notifyStatus(meta, status, summary, markIds, explicitOrigin, autoVerify = true) {
   const targetIds = Array.isArray(markIds) && markIds.length ? markIds : (meta?.markIds ?? []);
   if (!targetIds.length) return { notified: false, reason: "no marks" };
   const update = {
@@ -172,21 +231,17 @@ async function notifyStatus(meta, status, summary, markIds, explicitOrigin) {
     markIds: targetIds,
     status,
     resolution: typeof summary === "string" ? summary : undefined,
+    autoVerify,
     at: new Date().toISOString(),
   };
 
-  const origins = [
-    ...new Set(
-      [explicitOrigin, meta?.origin, "http://127.0.0.1:5174", "http://127.0.0.1:5173"].filter(
-        Boolean,
-      ),
-    ),
-  ];
+  const knownOrigin = explicitOrigin || meta?.origin || "";
+  const origins = knownOrigin ? [knownOrigin] : ["http://127.0.0.1:5174", "http://127.0.0.1:5173"];
   let liveCount = 0;
   for (const origin of origins) {
     if (await postStatusToOrigin(origin, update)) {
       liveCount++;
-      if (explicitOrigin || meta?.origin) break;
+      if (knownOrigin) break;
     }
   }
   if (liveCount > 0) return { notified: true, live: true, update };
@@ -279,6 +334,9 @@ async function callTool(name, args = {}) {
         ? `細部確認用 1:1 クロップ利用可能: get_export_crop(exportId: "${meta.id}", markId) — 対象: ${crops.map((c) => `#${c.markNum ?? "?"} (${c.markId})`).join(", ")}`
         : null,
       meta.markIds?.length ? `Included Mark IDs: ${meta.markIds.join(", ")}` : null,
+      meta.recipes?.length
+        ? `修正後の自己検証が可能: verify_export(exportId: "${meta.id}") を呼ぶと Playwright で同条件の After 画像を撮影し、Before/After クロップ比較と診断エラーを確認できます。`
+        : null,
       `完了したら report_feedback_status(exportId: "${meta.id}", status: "done", summary: "修正内容") を呼ぶと Scope のカンバンに反映されます。`,
     ].filter(Boolean);
 
@@ -367,6 +425,118 @@ async function callTool(name, args = {}) {
     };
   }
 
+  if (name === "verify_export") {
+    const exportId = typeof args.exportId === "string" ? args.exportId.trim() : "";
+    if (!exportId) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "exportId を指定してください。" }],
+      };
+    }
+    const meta = await readMeta(exportId);
+    if (!meta) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `エクスポート ID "${exportId}" が見つかりません。` }],
+      };
+    }
+    const markIds = Array.isArray(args.markIds)
+      ? args.markIds.filter((x) => typeof x === "string" && x.trim())
+      : undefined;
+    const includeDiff = args.includeDiffImage !== false;
+    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : undefined;
+    const origins = [
+      ...new Set(
+        [explicitOrigin, meta?.origin, "http://127.0.0.1:5174", "http://127.0.0.1:5173"].filter(
+          Boolean,
+        ),
+      ),
+    ];
+    let verified = null;
+    let lastErr = "";
+    for (const origin of origins) {
+      const res = await postVerifyToOrigin(origin, { exportId, markIds });
+      if (res?.ok && res.report) {
+        verified = res.report;
+        break;
+      }
+      if (res?.error) lastErr = res.error;
+    }
+    if (!verified) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Before/After 検証を実行できませんでした${lastErr ? `: ${lastErr}` : "（ローカル Scope サーバーが起動しているか確認してください）"}。`,
+          },
+        ],
+      };
+    }
+
+    const summaryLines = [
+      `Verification Report — Export ${verified.exportId} (rev #${verified.rev}, ${verified.verifiedAt})`,
+      `Screens captured: ${verified.screens?.length ?? 0}`,
+      ...(verified.marks ?? []).map(
+        (m) => `- #${m.markNum ?? "?"} (${m.markId}) [${m.label}]: ${verificationDiffLabel(m)}`,
+      ),
+      verified.diagnostics?.length
+        ? `\nDiagnostics detected after fix (${verified.diagnostics.length}):\n` +
+          verified.diagnostics
+            .slice(0, 15)
+            .map(
+              (d) =>
+                `  - [${d.severity.toUpperCase()}/${d.kind}] ${d.message}${d.selector ? ` (${d.selector})` : ""}`,
+            )
+            .join("\n")
+        : "\nDiagnostics: Console / Network / A11y エラーなし",
+    ];
+    const content = [{ type: "text", text: summaryLines.join("\n") }];
+
+    for (const m of verified.marks ?? []) {
+      if (m.beforeCropPath) {
+        const beforeBuf = await readFile(m.beforeCropPath).catch(() => null);
+        if (beforeBuf) {
+          content.push({ type: "text", text: `[Before] #${m.markNum ?? "?"} (${m.markId})` });
+          content.push({
+            type: "image",
+            data: beforeBuf.toString("base64"),
+            mimeType: "image/png",
+          });
+        }
+      }
+      if (m.afterCropPath) {
+        const afterBuf = await readFile(m.afterCropPath).catch(() => null);
+        if (afterBuf) {
+          content.push({
+            type: "text",
+            text: `[After rev #${verified.rev}] #${m.markNum ?? "?"} (${verificationDiffLabel(m)})`,
+          });
+          content.push({
+            type: "image",
+            data: afterBuf.toString("base64"),
+            mimeType: "image/png",
+          });
+        }
+      }
+      if (includeDiff && m.diffPath) {
+        const diffBuf = await readFile(m.diffPath).catch(() => null);
+        if (diffBuf) {
+          content.push({
+            type: "text",
+            text: `[Diff Highlight] #${m.markNum ?? "?"} (${m.diffRatio}% changed)`,
+          });
+          content.push({
+            type: "image",
+            data: diffBuf.toString("base64"),
+            mimeType: "image/png",
+          });
+        }
+      }
+    }
+    return { content };
+  }
+
   if (name === "report_feedback_status") {
     const exportId = typeof args.exportId === "string" ? args.exportId.trim() : "";
     const status = typeof args.status === "string" ? args.status : "";
@@ -393,7 +563,8 @@ async function callTool(name, args = {}) {
     }
     const summary = typeof args.summary === "string" ? args.summary.trim() : "";
     const origin = typeof args.origin === "string" ? args.origin.trim() : undefined;
-    const result = await notifyStatus(meta, status, summary, markIds, origin);
+    const autoVerify = args.autoVerify !== false;
+    const result = await notifyStatus(meta, status, summary, markIds, origin, autoVerify);
     return {
       content: [
         {

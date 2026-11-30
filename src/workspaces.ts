@@ -1,8 +1,9 @@
 import { captureFrame } from "./frame-api";
-import type { Size } from "./model";
+import type { Size, SnapshotMeta } from "./model";
 import { type Config, validUrl } from "./model";
 import { keyOptions } from "./ShortcutSamples";
 import { rectangleOptions } from "./RectangleEditor";
+import { annotationMoveComparisonBoard } from "./annotationMoveBoard";
 export type Workspace = {
   id: string;
   name: string;
@@ -16,6 +17,7 @@ export type Workspace = {
   selfReview?: boolean;
   custom?: boolean;
   defaultView?: "canvas" | "single";
+  defaultAnnotate?: boolean;
   flowLayout?: boolean;
 };
 export type LocalWorkspace = {
@@ -23,7 +25,8 @@ export type LocalWorkspace = {
   name: string;
   description: string;
   url: string;
-  routes?: { name: string; url: string }[];
+  snapshot?: SnapshotMeta;
+  routes?: { name: string; url: string; snapshot?: SnapshotMeta; colorScheme?: "light" | "dark" }[];
   defaultView?: "grid" | "single" | "canvas";
   cover?: string;
   genre?: string;
@@ -136,6 +139,17 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
         variants: [{ id: "gallery", name: "ワークスペース一覧", url: "/?workspaces" }],
       },
     },
+    {
+      id: "annotation-move",
+      name: "注釈の移動デモ",
+      genre: "Scope 開発",
+      description: "四角形・コメント移動のバグ5件・正常1件・仕様確認1件を比較＆操作検証",
+      href: "/?review=annotation-move",
+      cover: "/covers/annotation-move.webp",
+      defaultView: "canvas",
+      defaultAnnotate: false,
+      config: annotationMoveComparisonBoard(config),
+    },
   ];
   for (const w of custom) {
     const customRoutes = Array.isArray(w.routes)
@@ -144,8 +158,14 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
         )
       : [];
     const variants = customRoutes.length
-      ? customRoutes.map((r, i) => ({ id: "r" + (i + 1), name: r.name, url: r.url }))
-      : [{ id: "a", name: w.name, url: w.url }];
+      ? customRoutes.map((r, i) => ({
+          id: "r" + (i + 1),
+          name: r.name,
+          url: r.url,
+          snapshot: r.snapshot,
+          colorScheme: r.colorScheme,
+        }))
+      : [{ id: "a", name: w.name, url: w.url, snapshot: w.snapshot }];
     items.push({
       id: w.id,
       custom: true,
@@ -183,13 +203,16 @@ export function artifactWorkspaces(
   config: Config,
   artifacts: LocalArtifactSummary[],
   existing: Workspace[],
+  includeSingleUrlDuplicates = false,
 ): Workspace[] {
   const seenHrefs = new Set(existing.map((w) => w.href));
-  const seenSingleUrls = new Set(
-    existing
-      .filter((w) => w.config.variants.length === 1)
-      .map((w) => new URL(w.config.variants[0].url, location.href).href),
-  );
+  const seenSingleUrls = includeSingleUrlDuplicates
+    ? new Set<string>()
+    : new Set(
+        existing
+          .filter((w) => w.config.variants.length === 1)
+          .map((w) => new URL(w.config.variants[0].url, location.href).href),
+      );
   const out: Workspace[] = [];
   for (const a of artifacts) {
     if (!a?.id || !a.href || !Array.isArray(a.variants) || !a.variants.length) continue;

@@ -9,6 +9,9 @@ export type CanvasInkProps = Pick<
   | "onSelect"
   | "onEditMark"
   | "onCreate"
+  | "onConnect"
+  | "onPendingConnectChange"
+  | "onInteractingChange"
   | "onGeometry"
   | "onDisarm"
   | "color"
@@ -35,6 +38,7 @@ export function CanvasInk({
         key={ink.tool}
         {...ink}
         marks={projected}
+        editingMarkId={ink.editing?.id ?? null}
         variant={null}
         paintTo={host}
         size={size}
@@ -43,9 +47,21 @@ export function CanvasInk({
         measurement={null}
         onInspect={() => {}}
         onCreate={(kind, a, b) => ink.onCreate(kind, fromScreen(a), fromScreen(b))}
-        onGeometry={(id, a, b, extra) => {
+        onConnect={
+          ink.onConnect
+            ? (fromPart, tip, toPart, box, boxKind) =>
+                ink.onConnect!(
+                  fromPart,
+                  fromScreen(tip),
+                  toPart,
+                  box ? { start: fromScreen(box.start), end: fromScreen(box.end) } : undefined,
+                  boxKind,
+                )
+            : undefined
+        }
+        onGeometry={(id, a, b, extra, part, shapeId) => {
           const next = mapMarkPoints({ start: a, end: b, extra }, fromScreen);
-          ink.onGeometry(id, next.start, next.end, next.extra);
+          ink.onGeometry(id, next.start, next.end, next.extra, part, shapeId);
         }}
         onEditMark={(projectedMark) => {
           const original = ink.marks.find((m) => m.id === projectedMark.id);

@@ -64,6 +64,19 @@ export function resolveRouteUrl(input: string, baseUrl?: string): string | null 
       return null;
     }
   }
+  if (base && base.startsWith("/") && validUrl(base)) {
+    try {
+      const normalized =
+        token.startsWith("/") || token.startsWith("?") || token.startsWith("#")
+          ? token
+          : "/" + token;
+      const parsed = new URL(normalized, new URL(base, "http://scope.local"));
+      const resolved = parsed.pathname + parsed.search + parsed.hash;
+      return validUrl(resolved) ? resolved : null;
+    } catch {
+      return null;
+    }
+  }
   const path = token.startsWith("/") || token.startsWith("?") ? token : "/" + token;
   return validUrl(path) ? path : null;
 }
@@ -258,9 +271,12 @@ export function autoFlowLayout(
 async function fetchServerLinks(targetUrl: string): Promise<PageLink[]> {
   if (!/^https?:\/\//i.test(targetUrl)) return [];
   try {
-    const res = await fetch("/api/agent/links?url=" + encodeURIComponent(targetUrl), {
-      cache: "no-store",
-    });
+    const res = await fetch(
+      "/api/agent/links?url=" + encodeURIComponent(targetUrl) + "&fallback=pw",
+      {
+        cache: "no-store",
+      },
+    );
     if (!res.ok) return [];
     const data = (await res.json()) as { links?: PageLink[] };
     return Array.isArray(data.links) ? data.links : [];
@@ -321,10 +337,11 @@ function docBaseKey(rawUrl: string, baseHref: string): { base: string; hash: str
   try {
     const u = new URL(rawUrl, baseHref);
     const pathname = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, "") : u.pathname;
-    const params = Array.from(u.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
-    const search = params.length
-      ? "?" + params.map(([k, v]) => (v ? `${k}=${v}` : k)).join("&")
-      : "";
+    const params = Array.from(u.searchParams.entries()).sort(
+      ([ak, av], [bk, bv]) => ak.localeCompare(bk) || av.localeCompare(bv),
+    );
+    const encoded = new URLSearchParams(params).toString();
+    const search = encoded ? "?" + encoded : "";
     return { base: u.origin + pathname + search, hash: u.hash.length > 1 ? u.hash : "" };
   } catch {
     return null;
@@ -410,14 +427,15 @@ export function collectFrameLinks(frame: HTMLIFrameElement | undefined): string[
   return out;
 }
 
-function normalizeRouteKey(rawUrl: string, baseHref: string): string | null {
+export function normalizeRouteKey(rawUrl: string, baseHref = "http://127.0.0.1/"): string | null {
   try {
     const u = new URL(rawUrl, baseHref);
     const pathname = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, "") : u.pathname;
-    const params = Array.from(u.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
-    const search = params.length
-      ? "?" + params.map(([k, v]) => (v ? `${k}=${v}` : k)).join("&")
-      : "";
+    const params = Array.from(u.searchParams.entries()).sort(
+      ([ak, av], [bk, bv]) => ak.localeCompare(bk) || av.localeCompare(bv),
+    );
+    const encoded = new URLSearchParams(params).toString();
+    const search = encoded ? "?" + encoded : "";
     const hash = u.hash.length > 1 ? u.hash : "";
     return u.origin + pathname + search + hash;
   } catch {

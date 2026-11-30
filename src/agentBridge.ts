@@ -1,7 +1,22 @@
 import type { AgentCropAsset, AgentImageAsset } from "./export";
-import type { Board } from "./model";
+import type { Board, DiagnosticItem, Mark, PageView, ReplayStep, Size } from "./model";
 import { statusOf } from "./model";
 import { connectScopeSocket } from "./scopeSocket";
+
+export type ExportSurfaceRecipe = {
+  surfaceId: string;
+  variantId?: string;
+  deviceId?: string;
+  markIds?: string[];
+  label: string;
+  url: string;
+  viewport: Size;
+  scroll?: PageView["scroll"];
+  colorScheme?: "light" | "dark";
+  steps?: ReplayStep[];
+  /** Projected crop rects in surface CSS px per markId, captured alongside Clean Before. */
+  cropRects?: Record<string, { x: number; y: number; width: number; height: number }>;
+};
 
 export type ConnectedAgent = {
   id: string;
@@ -63,6 +78,7 @@ export type AgentStatusUpdate = {
 
 export type AgentExportResult = {
   id: string;
+  exportSeq?: number;
   dispatched: boolean;
   agent: ConnectedAgent | null;
   instruction: string;
@@ -100,6 +116,9 @@ export async function sendAgentExport(payload: {
   images?: AgentImageAsset[];
   crops?: AgentCropAsset[];
   marks: { id: string; num: number; body: string }[];
+  markDetails?: Mark[];
+  recipes?: ExportSurfaceRecipe[];
+  diagnostics?: DiagnosticItem[];
   agentId?: string | null;
 }): Promise<AgentExportResult> {
   const res = await fetch("/api/agent/exports", {
@@ -115,17 +134,21 @@ export async function sendAgentExport(payload: {
 export function applyAgentUpdates(board: Board, updates: AgentStatusUpdate[]): Board {
   let result = board;
   for (const update of updates) {
-    if (
-      !update?.id ||
-      !Array.isArray(update.markIds) ||
-      !update.markIds.length ||
-      result.appliedAgentUpdates?.includes(update.id)
-    )
-      continue;
+    if (!update?.id || !Array.isArray(update.markIds) || !update.markIds.length) continue;
+    const appliedSet = new Set(result.appliedAgentUpdates ?? []);
+    if (appliedSet.has(update.id)) continue;
     const ids = new Set(update.markIds);
     let touched = false;
+    const newlyAppliedKeys: string[] = [];
     const marks = result.marks.map((mark) => {
       if (!ids.has(mark.id)) return mark;
+      const perMarkKey = `${update.id}::${mark.id}`;
+      if (appliedSet.has(perMarkKey)) return mark;
+      if (update.exportId && mark.lastExportId && mark.lastExportId !== update.exportId) {
+        newlyAppliedKeys.push(perMarkKey);
+        return mark;
+      }
+      newlyAppliedKeys.push(perMarkKey);
       const current = statusOf(mark);
       if (update.status === "doing") {
         if (current === "done" || current === "doing") return mark;
@@ -141,7 +164,10 @@ export function applyAgentUpdates(board: Board, updates: AgentStatusUpdate[]): B
       }
       return mark;
     });
-    const appliedAgentUpdates = [...(result.appliedAgentUpdates ?? []), update.id];
+    const allPresent = update.markIds.every((mid) => result.marks.some((m) => m.id === mid));
+    const additions = allPresent ? [...newlyAppliedKeys, update.id] : newlyAppliedKeys;
+    if (!additions.length && !touched) continue;
+    const appliedAgentUpdates = [...(result.appliedAgentUpdates ?? []), ...additions];
     result = touched
       ? { ...result, marks, appliedAgentUpdates }
       : { ...result, appliedAgentUpdates };

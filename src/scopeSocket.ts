@@ -1,6 +1,7 @@
 import type { Board } from "./model";
 import type { BoardOp } from "./boardOps";
 import type { AgentPref, AgentStatusUpdate, ConnectedAgent } from "./agentBridge";
+import type { PwJobEvent, VerificationReport } from "./pwClient";
 
 const PROFILE_KEY = "scope.profile.v1";
 let fallbackProfileId = "";
@@ -42,25 +43,69 @@ async function resolveProfileId(): Promise<string> {
   return fallbackProfileId;
 }
 
+export type PostBoardOpResult =
+  | { ok: true; rev: number; board: Board; deferred?: boolean }
+  | { ok: false; status: number; error: string };
+
+const httpBoardQueues = new Map<string, Promise<unknown>>();
+
 export function postBoardOpHttp(
   boardKey: string,
   op: BoardOp,
   opId: string = crypto.randomUUID(),
   seed?: Board,
   keepalive = false,
-) {
-  return fetch("/api/board/op", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    keepalive,
-    body: JSON.stringify({
-      profileId: getProfileId(),
-      boardKey,
-      opId,
-      op,
-      seed,
-    }),
-  }).catch(() => {});
+  meta?: { clientId?: string; clientSeq?: number },
+): Promise<PostBoardOpResult> {
+  const execute = async (): Promise<PostBoardOpResult> => {
+    try {
+      const res = await fetch("/api/board/op", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        keepalive,
+        body: JSON.stringify({
+          profileId: getProfileId(),
+          boardKey,
+          opId,
+          op,
+          seed,
+          clientId: meta?.clientId,
+          clientSeq: meta?.clientSeq,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        rev?: number;
+        board?: Board;
+        deferred?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.board || typeof data.rev !== "number") {
+        return {
+          ok: false,
+          status: res.status,
+          error: data.error || `HTTP ${res.status}`,
+        };
+      }
+      return { ok: true, rev: data.rev, board: data.board, deferred: !!data.deferred };
+    } catch (e) {
+      return {
+        ok: false,
+        status: 0,
+        error: e instanceof Error ? e.message : "Network error",
+      };
+    }
+  };
+  if (keepalive) return execute();
+  const prev = httpBoardQueues.get(boardKey) ?? Promise.resolve();
+  const next = prev.then(execute, execute);
+  httpBoardQueues.set(
+    boardKey,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return next;
 }
 
 export type ScopeSocketCallbacks = {
@@ -76,10 +121,17 @@ export type ScopeSocketCallbacks = {
   onBoardSync?: (payload: { rev: number; board: Board; ackOpId: string | null }) => void;
   onAgents?: (agents: ConnectedAgent[]) => void;
   onStatus?: (update: AgentStatusUpdate) => void;
+  onPwJob?: (job: PwJobEvent) => void;
+  onVerified?: (report: VerificationReport) => void;
 };
 
 export type ScopeSocketHandle = {
-  sendBoardOp: (opId: string, op: BoardOp, seed?: Board) => boolean;
+  sendBoardOp: (
+    opId: string,
+    op: BoardOp,
+    seed?: Board,
+    meta?: { clientId?: string; clientSeq?: number },
+  ) => boolean;
   sendMeta: (visible: boolean, preferredAgent: AgentPref | null) => void;
   bindAgent: (agentId: string | null) => Promise<ConnectedAgent[]>;
   isOpen: () => boolean;
@@ -161,6 +213,10 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
         cb.onAgents?.(msg.agents as ConnectedAgent[]);
       } else if (msg.type === "status" && msg.update) {
         cb.onStatus?.(msg.update as AgentStatusUpdate);
+      } else if (msg.type === "pw.job") {
+        cb.onPwJob?.(msg as unknown as PwJobEvent);
+      } else if (msg.type === "export.verified" && msg.report) {
+        cb.onVerified?.(msg.report as VerificationReport);
       } else if (msg.type === "agent.bound" && typeof msg.reqId === "string") {
         const pending = pendingBinds.get(msg.reqId);
         if (pending) {
@@ -221,8 +277,16 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
   void open();
 
   return {
-    sendBoardOp(opId, op, seed) {
-      return sendJson({ type: "board.op", opId, boardKey: cb.boardKey, op, seed });
+    sendBoardOp(opId, op, seed, meta) {
+      return sendJson({
+        type: "board.op",
+        opId,
+        boardKey: cb.boardKey,
+        op,
+        seed,
+        clientId: meta?.clientId,
+        clientSeq: meta?.clientSeq,
+      });
     },
     sendMeta(visible, preferredAgent) {
       sendJson({ type: "meta", visible: !embedded && visible, preferredAgent });

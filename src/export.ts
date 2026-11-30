@@ -1,7 +1,11 @@
 import { canvasLayout, cardWidth, canvasToOverlay } from "./canvas-layout";
 import { capture, pageView } from "./inspect";
 import { captureFrame, localWindow, readView } from "./frame-api";
+import { pwCapture } from "./pwClient";
+import { clampAxis } from "../scripts/pw-geometry.mjs";
 import {
+  displayPartLabel,
+  isConnectorShape,
   isOuterMark,
   letter,
   mapMarkPoints,
@@ -12,8 +16,8 @@ import {
   statusOf,
   statusLabels,
 } from "./model";
-import type { Board, Config, Mark, PageView, Size, Variant } from "./model";
-import { sameSize, type ResponsiveDevice } from "./responsive";
+import type { Board, Config, DiagnosticItem, Mark, PageView, Size, Variant } from "./model";
+import { matchesOwnedDevice, type ResponsiveDevice } from "./responsive";
 
 export type AgentImageAsset = {
   id: string;
@@ -27,13 +31,40 @@ export type AgentImageAsset = {
 
 export type AgentCropAsset = {
   markId: string;
+  surfaceId?: string;
   markNum: number;
   label: string;
   mimeType: "image/png";
   data: string;
+  cleanData?: string;
   width: number;
   height: number;
+  /** Crop rectangle in surface CSS px matching the Clean Before image. */
+  cropRect?: { x: number; y: number; width: number; height: number };
 };
+
+export function variantOverrideKey(variantId: string) {
+  return "variant:" + variantId;
+}
+
+export function deviceOverrideKey(variantId: string, deviceId: string) {
+  return "device:" + variantId + ":" + deviceId;
+}
+
+function getOverride(
+  capturedOverrides: Map<string, string> | undefined,
+  namespacedKey: string,
+  legacyKey: string,
+): string | undefined {
+  if (!capturedOverrides) return undefined;
+  const direct = capturedOverrides.get(namespacedKey);
+  if (direct !== undefined) return direct;
+  // Backward compatibility only when the map doesn't contain namespaced entries.
+  for (const k of capturedOverrides.keys()) {
+    if (k.startsWith("variant:") || k.startsWith("device:")) return undefined;
+  }
+  return capturedOverrides.get(legacyKey);
+}
 
 const AGENT_MAX_EDGE = 1280;
 const AGENT_JPEG_QUALITY = 0.85;
@@ -78,6 +109,7 @@ function buildSurfaceOverview(
 }
 
 function buildMarkCrop(
+  surfaceId: string,
   label: string,
   image: HTMLImageElement,
   surfaceSize: Size,
@@ -92,25 +124,12 @@ function buildMarkCrop(
   const sy1 = Math.min(...ys) * natH;
   const sx2 = Math.max(...xs) * natW;
   const sy2 = Math.max(...ys) * natH;
-  const pad = 140;
-  let left = Math.max(0, Math.floor(sx1 - pad));
-  let top = Math.max(0, Math.floor(sy1 - pad));
-  let right = Math.min(natW, Math.ceil(sx2 + pad));
-  let bottom = Math.min(natH, Math.ceil(sy2 + pad));
-  const minW = Math.min(natW, 320);
-  const minH = Math.min(natH, 220);
-  if (right - left < minW) {
-    const cx = (left + right) / 2;
-    left = Math.max(0, Math.min(natW - minW, Math.floor(cx - minW / 2)));
-    right = left + minW;
-  }
-  if (bottom - top < minH) {
-    const cy = (top + bottom) / 2;
-    top = Math.max(0, Math.min(natH - minH, Math.floor(cy - minH / 2)));
-    bottom = top + minH;
-  }
-  const srcW = Math.max(1, right - left);
-  const srcH = Math.max(1, bottom - top);
+  const rx = clampAxis(sx1, sx2, 140, Math.min(natW, 320), natW);
+  const ry = clampAxis(sy1, sy2, 140, Math.min(natH, 220), natH);
+  const left = rx.lo;
+  const top = ry.lo;
+  const srcW = Math.max(1, rx.hi - rx.lo);
+  const srcH = Math.max(1, ry.hi - ry.lo);
   const scale = Math.min(1, 960 / srcW, 720 / srcH);
   const outW = Math.max(1, Math.round(srcW * scale));
   const outH = Math.max(1, Math.round(srcH * scale));
@@ -122,6 +141,8 @@ function buildMarkCrop(
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(image, left, top, srcW, srcH, 0, 0, outW, outH);
+  // Capture unannotated Before crop first so Before/After pixel diff is exact (0% when unchanged).
+  const cleanData = encodeCanvas(canvas, "image/png");
   const localMark = mapMarkPoints(mark, (p) => ({
     x: (p.x * natW - left) / srcW,
     y: (p.y * natH - top) / srcH,
@@ -129,14 +150,63 @@ function buildMarkCrop(
   drawMark(ctx, localMark, outW, outH);
   return {
     markId: mark.id,
+    surfaceId,
     markNum: mark.num,
     label,
     mimeType: "image/png",
     data: encodeCanvas(canvas, "image/png"),
+    cleanData,
     width: outW,
     height: outH,
+    cropRect: {
+      x: (left / natW) * surfaceSize.width,
+      y: (top / natH) * surfaceSize.height,
+      width: (srcW / natW) * surfaceSize.width,
+      height: (srcH / natH) * surfaceSize.height,
+    },
   };
 }
+function formatDiagnosticsSection(diagnostics?: DiagnosticItem[]): string[] {
+  if (!diagnostics?.length) return [];
+  const lines = ["## 自動診断（Console / Network / A11y）"];
+  const limit = 20;
+  for (const d of diagnostics.slice(0, limit)) {
+    const ownerPrefix = d.variantLabels?.length ? `[${d.variantLabels.join(", ")}] ` : "";
+    lines.push(
+      `- ${ownerPrefix}[${d.severity.toUpperCase()}/${d.kind}] ${d.message}${d.selector ? ` (${d.selector})` : ""}`,
+    );
+  }
+  if (diagnostics.length > limit) {
+    lines.push(
+      `- …他 ${diagnostics.length - limit} 件（全 ${diagnostics.length} 件、完全版は添付の診断データを参照）`,
+    );
+  }
+  lines.push("");
+  return lines;
+}
+
+export function makeDiagnosticsPrompt(
+  config: Config,
+  variant: Variant,
+  variantLetter: string,
+  view: PageView | undefined,
+  diagnostics: DiagnosticItem[],
+): string {
+  const vp = variant.snapshot
+    ? { width: variant.snapshot.width, height: variant.snapshot.height }
+    : config.viewport;
+  const url = view?.href || variant.snapshot?.url || variant.url;
+  const lines = [
+    "# " + config.project + " — 自動診断フィードバック",
+    "以下の自動診断（Console / Network / A11y）の指摘事項を確認し、該当箇所のソースコードを修正してください。",
+    `対象候補: ${variantLetter} · ${variant.name} (${url})`,
+    `ビューポート: ${vp.width} × ${vp.height} CSS px`,
+    "",
+    ...formatDiagnosticsSection(diagnostics),
+  ];
+  return lines.join("\n").trimEnd();
+}
+
 export function makePrompt(
   config: Config,
   board: Board,
@@ -145,20 +215,31 @@ export function makePrompt(
   includeOuter = false,
   outerView?: PageView,
   includeCanvas = false,
+  diagnostics?: DiagnosticItem[],
 ) {
   const chosen = board.variants.find((v) => v.id === board.preferred);
+  const surfaces: (Variant | null | "canvas")[] = [...variants];
+  if (includeOuter) surfaces.push(null);
+  if (includeCanvas) surfaces.push("canvas");
+  const includedMarks = surfaces.flatMap((v) =>
+    board.marks.filter((m) =>
+      v === "canvas" ? m.surface === "canvas" : v ? m.variant === v.id : isOuterMark(m),
+    ),
+  );
+  const allDone = includedMarks.length > 0 && includedMarks.every((m) => statusOf(m) === "done");
   const lines = [
     "# " + config.project + " — UI レビュー",
-    "添付の比較画像と番号付き注釈を参照し、未完了のフィードバックに沿ってソースコードを修正してください。",
-    '修正が終わったら、Scope MCP の report_feedback_status に各注釈ID・status: "done"・対応内容の要約（summary）を渡して完了記録を残してください。',
+    ...(allDone
+      ? ["添付の比較画像と番号付き注釈は、対応完了済みのフィードバック記録です。"]
+      : [
+          "添付の比較画像と番号付き注釈を参照し、未完了のフィードバックに沿ってソースコードを修正してください。",
+          '修正が終わったら、Scope MCP の report_feedback_status に各注釈ID・status: "done"・対応内容の要約（summary）を渡して完了記録を残してください。',
+        ]),
     "ビューポート: " + config.viewport.width + " × " + config.viewport.height + " CSS px",
     "採用候補: " +
       (chosen ? letter(board.variants.indexOf(chosen)) + " · " + chosen.name : "未選択"),
     "",
   ];
-  const surfaces: (Variant | null | "canvas")[] = [...variants];
-  if (includeOuter) surfaces.push(null);
-  if (includeCanvas) surfaces.push("canvas");
   for (const v of surfaces) {
     lines.push(
       v === "canvas"
@@ -169,7 +250,12 @@ export function makePrompt(
       "URL: " + (v && v !== "canvas" ? new URL(v.url, location.href).href : location.href),
     );
     const view = v === "canvas" ? undefined : v ? views[v.id] : outerView;
-    const size = v ? config.viewport : { width: innerWidth, height: innerHeight };
+    const size =
+      v && v !== "canvas" && v.snapshot
+        ? { width: v.snapshot.width, height: v.snapshot.height }
+        : v
+          ? config.viewport
+          : { width: innerWidth, height: innerHeight };
     if (view)
       lines.push(
         "画像の表示位置: " + view.href + " (scroll " + view.scroll.x + ", " + view.scroll.y + ")",
@@ -237,6 +323,7 @@ export function makePrompt(
     }
     lines.push("");
   }
+  lines.push(...formatDiagnosticsSection(diagnostics));
   return lines.join("\n").trim();
 }
 /** Figures that share one comment are listed by the labels drawn on the image (3, 3-2, 3-3 …). */
@@ -246,10 +333,29 @@ function extraShapeLines(m: Mark, px: (x: number) => number, py: (y: number) => 
     "  同じ注釈の追加図形（画像のラベル " +
       partLabel(m.num, 0) +
       " が上の位置。コメントはすべての図形を合わせて読んでください）:",
-    ...m.extra.map(
-      (s, i) =>
+    ...m.extra.map((s, i) => {
+      if (isConnectorShape(s)) {
+        const fromLabel = displayPartLabel(m, s.fromPart!);
+        const toLabel = displayPartLabel(m, s.toPart!);
+        return (
+          "    " +
+          fromLabel +
+          " → " +
+          toLabel +
+          " [接続矢印] (" +
+          px(s.start.x) +
+          ", " +
+          py(s.start.y) +
+          ") → (" +
+          px(s.end.x) +
+          ", " +
+          py(s.end.y) +
+          ")"
+        );
+      }
+      return (
         "    " +
-        partLabel(m.num, i + 1) +
+        displayPartLabel(m, i + 1) +
         " [" +
         names[s.kind] +
         "] (" +
@@ -260,18 +366,34 @@ function extraShapeLines(m: Mark, px: (x: number) => number, py: (y: number) => 
         px(s.end.x) +
         ", " +
         py(s.end.y) +
-        ")",
-    ),
+        ")"
+      );
+    }),
   ];
 }
-function drawMark(ctx: CanvasRenderingContext2D, mark: Mark, w: number, h: number) {
-  for (const [i, shape] of (mark.extra ?? []).entries())
+function drawMark(
+  ctx: CanvasRenderingContext2D,
+  mark: Mark,
+  w: number,
+  h: number,
+  hidePin = false,
+) {
+  for (const [i, shape] of (mark.extra ?? []).entries()) {
+    const connector = isConnectorShape(shape);
     drawMark(
       ctx,
-      { ...mark, ...shape, extra: undefined, num: 0, body: partLabel(mark.num, i + 1) },
+      {
+        ...mark,
+        ...shape,
+        extra: undefined,
+        num: 0,
+        body: connector ? "" : displayPartLabel(mark, i + 1),
+      },
       w,
       h,
+      connector,
     );
+  }
   const label = mark.num ? String(mark.num) : mark.body;
   const ax = mark.start.x * w,
     ay = mark.start.y * h,
@@ -314,6 +436,7 @@ function drawMark(ctx: CanvasRenderingContext2D, mark: Mark, w: number, h: numbe
     for (const [i, line] of mark.body.split("\n").entries())
       ctx.fillText(line, ax, ay + 28 * (i + 1));
   }
+  if (hidePin || !label) return;
   ctx.font = "bold 17px sans-serif";
   const r = 15,
     half = Math.max(r, ctx.measureText(label).width / 2 + 7),
@@ -358,22 +481,33 @@ export async function makeImage(
   includeOuter = false,
   includeCanvas = false,
   capturedOverrides?: Map<string, string>,
+  autoPlaywrightFallback = typeof location !== "undefined" && location.port !== "5175",
 ) {
   const surfaces: (Variant | null | "canvas")[] = [...variants];
   if (includeOuter) surfaces.push(null);
   if (includeCanvas) surfaces.push("canvas");
   const outerSize = { width: innerWidth, height: innerHeight };
+  const surfaceSizeFor = (s: Variant | null | "canvas"): Size =>
+    s === "canvas"
+      ? { width: 1280, height: 800 }
+      : s
+        ? s.snapshot && !getOverride(capturedOverrides, variantOverrideKey(s.id), s.id)
+          ? { width: s.snapshot.width, height: s.snapshot.height }
+          : size
+        : outerSize;
   const ratio = Math.max(
-    ...surfaces.map((v) =>
-      v === "canvas" ? 0.625 : v ? size.height / size.width : outerSize.height / outerSize.width,
-    ),
+    ...surfaces.map((v) => {
+      const dim = surfaceSizeFor(v);
+      return dim.height / Math.max(1, dim.width);
+    }),
   );
   const cols = Math.min(2, surfaces.length),
     rows = Math.ceil(surfaces.length / cols);
+  const maxSurfaceWidth = Math.max(...surfaces.map((s) => surfaceSizeFor(s).width));
   const cell = Math.max(
     1,
     Math.min(
-      includeOuter || includeCanvas ? 1280 : Math.min(1280, size.width),
+      includeOuter || includeCanvas ? 1280 : Math.min(1280, maxSurfaceWidth),
       Math.floor(11500 / (rows * ratio + 1)),
       Math.floor(Math.sqrt(16000000 / (surfaces.length * ratio))),
     ),
@@ -393,6 +527,8 @@ export async function makeImage(
   const thumbnails = new Map<string, HTMLImageElement>();
   const agentImages: AgentImageAsset[] = [];
   const crops: AgentCropAsset[] = [];
+  const fallbackDiagnostics: DiagnosticItem[] = [];
+  const fallbackSurfaces: string[] = [];
   for (const [i, v] of surfaces.entries()) {
     const x = gap + (i % cols) * (cell + gap),
       y = gap + Math.floor(i / cols) * (h + header + gap);
@@ -431,24 +567,71 @@ export async function makeImage(
       }
       continue;
     }
-    const surfaceSize = v ? size : outerSize;
-    const imageHeight = Math.max(1, Math.round((cell * surfaceSize.height) / surfaceSize.width));
+    const surfaceSize = surfaceSizeFor(v);
+    const fitScale = Math.min(cell / surfaceSize.width, h / surfaceSize.height);
+    const drawW = Math.max(1, Math.round(surfaceSize.width * fitScale));
+    const drawH = Math.max(1, Math.round(surfaceSize.height * fitScale));
+    const drawX = Math.round((cell - drawW) / 2);
+    const drawY = Math.round((h - drawH) / 2);
     let source: string, view: PageView;
     const name = v ? v.name : "外側の Scope";
     const label = v ? letter(board.variants.indexOf(v)) + " · " + name : name;
     if (v) {
-      const override = capturedOverrides?.get(v.id);
+      const override = getOverride(capturedOverrides, variantOverrideKey(v.id), v.id);
       const frame = frames.get(v.id);
       if (override) {
         source = override;
         view = await quickReadView(frame, v.url);
+      } else if (v.snapshot?.imageUrl) {
+        source = v.snapshot.imageUrl;
+        view = {
+          href: v.snapshot.url || new URL(v.url, location.href).href,
+          scroll: v.snapshot.scroll ?? { x: 0, y: 0 },
+        };
       } else {
-        if (!frame) throw new Error(name + " の読み込みを待ってから再度お試しください。");
-        try {
-          view = await readView(frame);
-          source = await captureFrame(frame, size);
-        } catch (e) {
-          throw new Error(name + " — " + (e instanceof Error ? e.message : String(e)));
+        if (!frame) {
+          if (!autoPlaywrightFallback) {
+            throw new Error(name + " の読み込みを待ってから再度お試しください。");
+          }
+          try {
+            const resolved = new URL(v.url, location.href).href;
+            const pw = await pwCapture({
+              url: resolved,
+              viewport: size,
+              colorScheme: v.colorScheme,
+            });
+            source = pw.dataUrl;
+            view = { href: pw.finalUrl, scroll: pw.scroll };
+            fallbackDiagnostics.push(...pw.diagnostics);
+            fallbackSurfaces.push(label);
+          } catch {
+            throw new Error(name + " の読み込みを待ってから再度お試しください。");
+          }
+        } else {
+          try {
+            view = await readView(frame);
+            source = await captureFrame(frame, size);
+          } catch (e) {
+            if (!autoPlaywrightFallback) {
+              throw new Error(name + " — " + (e instanceof Error ? e.message : String(e)));
+            }
+            // Transparent fallback: preserve live href/scroll when readable, and notify the user in ExportForm.
+            try {
+              const liveView = await quickReadView(frame, v.url);
+              const pw = await pwCapture({
+                url: liveView.href,
+                viewport: size,
+                scroll: liveView.scroll,
+                colorScheme: v.colorScheme,
+              });
+              source = pw.dataUrl;
+              view = { href: pw.finalUrl, scroll: pw.scroll };
+              fallbackDiagnostics.push(...pw.diagnostics);
+              fallbackSurfaces.push(label);
+            } catch {
+              throw new Error(name + " — " + (e instanceof Error ? e.message : String(e)));
+            }
+          }
         }
       }
       views[v.id] = view;
@@ -477,17 +660,20 @@ export async function makeImage(
     );
     ctx.save();
     ctx.translate(x, y + header);
+    ctx.fillStyle = "#eceaf3";
+    ctx.fillRect(0, 0, cell, h);
+    ctx.translate(drawX, drawY);
     ctx.beginPath();
-    ctx.rect(0, 0, cell, imageHeight);
+    ctx.rect(0, 0, drawW, drawH);
     ctx.clip();
-    ctx.drawImage(image, 0, 0, cell, imageHeight);
+    ctx.drawImage(image, 0, 0, drawW, drawH);
     const surfaceMarks: Mark[] = [];
     for (const m of board.marks.filter((m) => (v ? m.variant === v.id : isOuterMark(m)))) {
       const mark = visibleMark(m, view, surfaceSize);
       if (mark) {
         surfaceMarks.push(mark);
-        drawMark(ctx, mark, cell, imageHeight);
-        const crop = buildMarkCrop(label, image, surfaceSize, mark);
+        drawMark(ctx, mark, drawW, drawH);
+        const crop = buildMarkCrop(v?.id ?? "outer", label, image, surfaceSize, mark);
         if (crop) crops.push(crop);
       }
     }
@@ -507,7 +693,15 @@ export async function makeImage(
       "image/png",
     ),
   );
-  return { blob, views, outerView, agentImages, crops };
+  return {
+    blob,
+    views,
+    outerView,
+    agentImages,
+    crops,
+    diagnostics: fallbackDiagnostics,
+    fallbackSurfaces,
+  };
 }
 
 export function makeResponsivePrompt(
@@ -516,12 +710,26 @@ export function makeResponsivePrompt(
   variant: Variant,
   devices: ResponsiveDevice[],
   views: Record<string, PageView>,
+  diagnostics?: DiagnosticItem[],
 ) {
+  const chosen = board.variants.find((v) => v.id === board.preferred);
+  const includedMarks = devices.flatMap((device) =>
+    board.marks.filter(
+      (m) => m.variant === variant.id && matchesOwnedDevice(m, device, devices, config.viewport),
+    ),
+  );
+  const allDone = includedMarks.length > 0 && includedMarks.every((m) => statusOf(m) === "done");
   const lines = [
     "# " + config.project + " — レスポンシブ UI レビュー",
-    "添付の比較画像と番号付き注釈を参照し、未完了のフィードバックに沿ってソースコードを修正してください。",
-    '修正が終わったら、Scope MCP の report_feedback_status に各注釈ID・status: "done"・対応内容の要約（summary）を渡して完了記録を残してください。',
+    ...(allDone
+      ? ["添付の比較画像と番号付き注釈は、対応完了済みのフィードバック記録です。"]
+      : [
+          "添付の比較画像と番号付き注釈を参照し、未完了のフィードバックに沿ってソースコードを修正してください。",
+          '修正が終わったら、Scope MCP の report_feedback_status に各注釈ID・status: "done"・対応内容の要約（summary）を渡して完了記録を残してください。',
+        ]),
     "対象候補: " + letter(board.variants.indexOf(variant)) + " · " + variant.name,
+    "採用候補: " +
+      (chosen ? letter(board.variants.indexOf(chosen)) + " · " + chosen.name : "未選択"),
     "URL: " + new URL(variant.url, location.href).href,
     "",
   ];
@@ -533,12 +741,13 @@ export function makeResponsivePrompt(
         "画像の表示位置: " + view.href + " (scroll " + view.scroll.x + ", " + view.scroll.y + ")",
       );
     const marks = board.marks.filter(
-      (m) => m.variant === variant.id && sameSize(m.viewport ?? config.viewport, device.size),
+      (m) => m.variant === variant.id && matchesOwnedDevice(m, device, devices, config.viewport),
     );
     if (!marks.length) lines.push("注釈なし");
     for (const m of marks) {
-      const px = (x: number) => Math.round(x * device.size.width),
-        py = (y: number) => Math.round(y * device.size.height);
+      const recorded = m.viewport ?? device.size;
+      const px = (x: number) => Math.round(x * recorded.width),
+        py = (y: number) => Math.round(y * recorded.height);
       lines.push(
         "#" +
           m.num +
@@ -556,7 +765,7 @@ export function makeResponsivePrompt(
           py(m.end.y) +
           ")",
         ...extraShapeLines(m, px, py),
-        "  記録時のビューポート: " + device.size.width + " × " + device.size.height + " CSS px",
+        "  記録時のビューポート: " + recorded.width + " × " + recorded.height + " CSS px",
         "  状態: " + statusLabels[statusOf(m)],
         "  注釈ID: " + m.id,
       );
@@ -587,6 +796,7 @@ export function makeResponsivePrompt(
     }
     lines.push("");
   }
+  lines.push(...formatDiagnosticsSection(diagnostics));
   return lines.join("\n").trim();
 }
 
@@ -597,25 +807,59 @@ export async function makeResponsiveImage(
   frames: Map<string, HTMLIFrameElement>,
   fallbackViewport: Size,
   capturedOverrides?: Map<string, string>,
+  autoPlaywrightFallback = typeof location !== "undefined" && location.port !== "5175",
 ) {
   const gap = 18,
     header = 52;
   const views: Record<string, PageView> = {};
+  const fallbackDiagnostics: DiagnosticItem[] = [];
+  const fallbackSurfaces: string[] = [];
   const captured: { device: ResponsiveDevice; image: HTMLImageElement; view: PageView }[] = [];
   for (const device of devices) {
-    const override = capturedOverrides?.get(device.id);
+    const override = getOverride(
+      capturedOverrides,
+      deviceOverrideKey(variant.id, device.id),
+      device.id,
+    );
     const frame = frames.get(device.id);
     let source: string, view: PageView;
     if (override) {
       source = override;
       view = await quickReadView(frame, variant.url);
+    } else if (
+      variant.snapshot?.imageUrl &&
+      variant.snapshot.width === device.size.width &&
+      variant.snapshot.height === device.size.height
+    ) {
+      source = variant.snapshot.imageUrl;
+      view = {
+        href: variant.snapshot.url || new URL(variant.url, location.href).href,
+        scroll: variant.snapshot.scroll ?? { x: 0, y: 0 },
+      };
     } else {
       if (!frame) throw new Error(device.label + " の読み込みを待ってから再度お試しください。");
       try {
         view = await readView(frame);
         source = await captureFrame(frame, device.size);
       } catch (e) {
-        throw new Error(device.label + " — " + (e instanceof Error ? e.message : String(e)));
+        if (!autoPlaywrightFallback) {
+          throw new Error(device.label + " — " + (e instanceof Error ? e.message : String(e)));
+        }
+        try {
+          const liveView = await quickReadView(frame, variant.url);
+          const pw = await pwCapture({
+            url: liveView.href,
+            viewport: device.size,
+            scroll: liveView.scroll,
+            colorScheme: variant.colorScheme,
+          });
+          source = pw.dataUrl;
+          view = { href: pw.finalUrl, scroll: pw.scroll };
+          fallbackDiagnostics.push(...pw.diagnostics);
+          fallbackSurfaces.push(device.label);
+        } catch {
+          throw new Error(device.label + " — " + (e instanceof Error ? e.message : String(e)));
+        }
       }
     }
     views[device.id] = view;
@@ -670,13 +914,13 @@ export async function makeResponsiveImage(
     ctx.drawImage(c.image, 0, 0, c.w, c.h);
     const deviceMarks: Mark[] = [];
     for (const m of board.marks.filter(
-      (m) => m.variant === variant.id && sameSize(m.viewport ?? fallbackViewport, c.device.size),
+      (m) => m.variant === variant.id && matchesOwnedDevice(m, c.device, devices, fallbackViewport),
     )) {
       const mark = visibleMark(m, c.view, c.device.size);
       if (mark) {
         deviceMarks.push(mark);
         drawMark(ctx, mark, c.w, c.h);
-        const crop = buildMarkCrop(c.device.label, c.image, c.device.size, mark);
+        const crop = buildMarkCrop(c.device.id, c.device.label, c.image, c.device.size, mark);
         if (crop) crops.push(crop);
       }
     }
@@ -697,7 +941,14 @@ export async function makeResponsiveImage(
       "image/png",
     ),
   );
-  return { blob, views, agentImages, crops };
+  return {
+    blob,
+    views,
+    agentImages,
+    crops,
+    diagnostics: fallbackDiagnostics,
+    fallbackSurfaces,
+  };
 }
 
 function drawCanvasMap(
@@ -726,7 +977,7 @@ function drawCanvasMap(
       x = loc.x * scale + camera.x,
       y = loc.y * scale + camera.y,
       w = cardWidth * scale,
-      h = layout.cardHeight * scale;
+      h = (layout.cardHeights.get(v.id) ?? layout.cardHeight) * scale;
     ctx.save();
     ctx.fillStyle = "white";
     ctx.strokeStyle = "#d5cfdf";

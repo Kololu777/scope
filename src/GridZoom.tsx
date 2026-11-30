@@ -37,9 +37,15 @@ export function GridZoom({
       >
         <Plus />
       </button>
-      <button className="fit-canvas" aria-pressed={manual === null} onClick={() => onChange(null)}>
+      <button
+        className="fit-canvas"
+        aria-label="フィット"
+        title="フィット"
+        aria-pressed={manual === null}
+        onClick={() => onChange(null)}
+      >
         <Scan size={13} />
-        フィット
+        <span className="fit-label">フィット</span>
       </button>
     </div>
   );

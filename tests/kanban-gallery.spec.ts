@@ -7,7 +7,7 @@ test("gallery can be annotated and navigated repeatedly inside one review frame"
   await page.getByRole("link", { name: "ワークスペース一覧 を開く", exact: true }).click();
   await expect(page).toHaveURL(/review=gallery/);
   const inner = page.frameLocator('iframe[title="A · ワークスペース一覧 プレビュー"]');
-  await expect(inner.locator(".workspace-card")).toHaveCount(5);
+  await expect(inner.locator(".workspace-card")).toHaveCount(6);
   const heading = (await inner
     .getByRole("heading", { name: "ワークスペース", exact: true })
     .boundingBox())!;
@@ -27,9 +27,9 @@ test("gallery can be annotated and navigated repeatedly inside one review frame"
     await expect(inner.locator(".breadcrumb strong")).toHaveText("Scope");
     await expect(inner.locator(".candidate")).toHaveCount(1);
     const subject = inner.frameLocator(".preview-window iframe");
-    await expect(subject.locator(".gallery-grid .workspace-card")).toHaveCount(5);
+    await expect(subject.locator(".gallery-grid .workspace-card")).toHaveCount(6);
     await inner.getByRole("link", { name: "ワークスペース一覧" }).click();
-    await expect(inner.locator(".workspace-card")).toHaveCount(5);
+    await expect(inner.locator(".workspace-card")).toHaveCount(6);
     await expect(
       inner.getByRole("link", { name: "ワークスペース一覧 を開く", exact: true }),
     ).toHaveAttribute("href", "/?review=gallery");

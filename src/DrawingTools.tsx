@@ -8,13 +8,15 @@ import {
   MessageSquare,
   MousePointer2,
   Redo2,
+  ScanLine,
   Square,
   Type,
   Trash2,
   Undo2,
 } from "lucide-react";
-import { colors, names, tools } from "./model";
+import { colors, names } from "./model";
 import type { Config, Tool } from "./model";
+const dockTools: readonly Tool[] = ["select", "rectangle", "comment", "arrow", "ellipse"];
 export const icons = {
   select: MousePointer2,
   rectangle: Square,
@@ -26,6 +28,10 @@ export const icons = {
 type Props = {
   onDelete?: () => void;
   activeTool: Tool | null;
+  inspectActive?: boolean;
+  canInspect?: boolean;
+  inspectTitle?: string;
+  onInspectToggle?: () => void;
   shortcuts: Config["shortcuts"];
   choose: (t: Tool) => void;
   color: string;
@@ -38,6 +44,10 @@ type Props = {
 export function DrawingTools({
   onDelete,
   activeTool,
+  inspectActive = false,
+  canInspect = false,
+  inspectTitle,
+  onInspectToggle,
   shortcuts,
   choose,
   color,
@@ -65,7 +75,7 @@ export function DrawingTools({
     >
       <div className="tool-dock" aria-label="描画ツール">
         <div className="tool-group">
-          {tools.map((t) => {
+          {dockTools.map((t) => {
             const Icon = icons[t];
             return (
               <button
@@ -80,6 +90,23 @@ export function DrawingTools({
               </button>
             );
           })}
+          {onInspectToggle && (
+            <button
+              type="button"
+              className="dock-btn"
+              title={
+                inspectTitle ??
+                "要素を調べる" +
+                  (shortcuts.inspect ? " (" + shortcuts.inspect.toUpperCase() + ")" : "")
+              }
+              aria-label="要素を調べるツール"
+              aria-pressed={inspectActive}
+              disabled={!canInspect}
+              onClick={onInspectToggle}
+            >
+              <ScanLine />
+            </button>
+          )}
         </div>
         <i className="tool-divider" />
         <div className="palette-wrap" ref={paletteRef}>

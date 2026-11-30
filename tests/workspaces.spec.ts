@@ -40,7 +40,7 @@ test("workspace gallery opens saved custom boards and four live button alternati
   page,
 }) => {
   await page.goto("/?workspaces");
-  await expect(page.locator(".workspace-card")).toHaveCount(5);
+  await expect(page.locator(".workspace-card")).toHaveCount(6);
   await expect
     .poll(() =>
       page

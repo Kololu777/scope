@@ -74,7 +74,7 @@ export async function listLocalArtifacts(rootDir) {
           typeof raw.project === "string" && raw.project.trim() ? raw.project.trim() : name;
         const viewport = validViewport(raw.viewport)
           ? { width: Math.round(raw.viewport.width), height: Math.round(raw.viewport.height) }
-          : { width: 1280, height: 900 };
+          : { width: 1920, height: 1080 };
         const configUrl = `/artifacts/${encodeURIComponent(name)}/${cfgName}`;
         const description =
           variants.length > 1

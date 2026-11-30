@@ -41,7 +41,14 @@ import {
   type Workspace,
 } from "./workspaces";
 import { loadBoard, statusOf, validUrl, type Board, type Config } from "./model";
-import { flowPositions, mergeWorkspaceRoutes } from "./routes";
+import { flowPositions, mergeWorkspaceRoutes, routeLabel } from "./routes";
+import {
+  parseReplaySteps,
+  pwCrawlSpa,
+  pwCreateSnapshot,
+  pwGenerateMatrix,
+  pwSaveAuth,
+} from "./pwClient";
 
 type GalleryLayout = "grid" | "timeline" | "kanban";
 
@@ -56,11 +63,25 @@ const genreKey = (id: string) => "scope.workspace.genre.v1." + id;
 const trashKey = (id: string) => "scope.workspace.trash.v1." + id;
 const reviewedKey = (id: string) => "scope.workspace.reviewed.v1." + id;
 const manualBucketKey = (id: string) => "scope.workspace.kanban.v1." + id;
-function removedAt(id: string) {
+type TrashRecord = { at: number; gen: string };
+
+function removedInfo(id: string): TrashRecord | null {
   try {
-    return Number(localStorage.getItem(trashKey(id))) || 0;
+    const raw = localStorage.getItem(trashKey(id));
+    if (!raw) return null;
+    if (raw.startsWith("{")) {
+      const parsed = JSON.parse(raw) as Partial<TrashRecord>;
+      if (typeof parsed?.at === "number" && parsed.at > 0) {
+        return {
+          at: parsed.at,
+          gen: typeof parsed.gen === "string" ? parsed.gen : String(parsed.at),
+        };
+      }
+    }
+    const n = Number(raw);
+    return n > 0 ? { at: n, gen: raw } : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 function reviewedAt(id: string) {
@@ -119,11 +140,13 @@ function classifyWorkspace(
   }
   const freshActivity = Math.max(latestTime, latestDone);
   if (manual && !agent?.busy && freshActivity <= manual.at) return manual.bucket;
-  if (agent?.busy || doing > 0 || sent > 0) return { column: "agent" };
+  if (agent?.busy || doing > 0) return { column: "agent" };
   const multiUnchosen = board.variants.length > 1 && !board.preferred;
   const needsAck = acknowledgedAt === 0 || freshActivity > acknowledgedAt;
-  if (multiUnchosen && (todo > 0 || needsAck)) return { column: "review", reviewKind: "compare" };
-  if (todo > 0 || (done > 0 && needsAck)) return { column: "review", reviewKind: "check" };
+  if (multiUnchosen && (todo > 0 || sent > 0 || needsAck))
+    return { column: "review", reviewKind: "compare" };
+  if (todo > 0 || sent > 0 || (done > 0 && needsAck))
+    return { column: "review", reviewKind: "check" };
   return { column: "idle" };
 }
 function genreInfo(w: Workspace): { name: string; updatedAt?: string } {
@@ -159,11 +182,19 @@ function NewWorkspace({
   const initialParams = new URLSearchParams(location.search);
   const [name, setName] = useState(initialParams.get("name") ?? ""),
     [url, setUrl] = useState(initialParams.get("url") ?? ""),
+    [captureMode, setCaptureMode] = useState<"live" | "snapshot" | "matrix" | "crawl">("live"),
+    [stepsText, setStepsText] = useState(""),
+    [authJson, setAuthJson] = useState(""),
+    [authMsg, setAuthMsg] = useState(""),
     [routesText, setRoutesText] = useState(""),
     [description, setDescription] = useState(initialParams.get("description") ?? ""),
     [category, setCategory] = useState(genre ?? ""),
     [file, setFile] = useState<File | null>(null),
     [error, setError] = useState(""),
+    [stepWarning, setStepWarning] = useState<{
+      workspace: LocalWorkspace;
+      details: string[];
+    } | null>(null),
     [pending, setPending] = useState(false);
   const parsedRoutes = mergeWorkspaceRoutes(url, routesText);
   return (
@@ -181,12 +212,158 @@ function NewWorkspace({
             setError("名前とプレビュー URL を入力してください。");
             return;
           }
-          if (routesText.trim() && parsedRoutes.invalid.length) {
+          if (captureMode === "live" && routesText.trim() && parsedRoutes.invalid.length) {
             setError("無効なルートがあります: " + parsedRoutes.invalid[0]);
             return;
           }
           setPending(true);
+          setError("");
+          setStepWarning(null);
           try {
+            const resolvedUrl = new URL(url.trim(), location.href).href;
+            const steps = parseReplaySteps(stepsText);
+            let cover = file ? await thumbnail(file) : undefined;
+            if (captureMode === "snapshot") {
+              const snap = await pwCreateSnapshot({
+                url: resolvedUrl,
+                viewport: { width: 1280, height: 800 },
+                steps: steps.length ? steps : undefined,
+              });
+              const workspace: LocalWorkspace = {
+                id: crypto.randomUUID(),
+                name: name.trim(),
+                description: description.trim(),
+                url: url.trim(),
+                snapshot: snap.meta,
+                genre: normalizeGenre(category),
+                createdAt: new Date().toISOString(),
+                cover: cover ?? snap.meta.imageUrl,
+              };
+              if (snap.stepErrors?.length) {
+                setStepWarning({
+                  workspace,
+                  details: snap.stepErrors.map(
+                    (se) =>
+                      `ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
+                  ),
+                });
+                setPending(false);
+                return;
+              }
+              await onSave(workspace);
+              return;
+            }
+            if (captureMode === "matrix") {
+              const res = await pwGenerateMatrix({
+                url: resolvedUrl,
+                profiles: steps.length
+                  ? [
+                      {
+                        id: "mobile",
+                        name: "Mobile (390×844)",
+                        viewport: { width: 390, height: 844 },
+                        colorScheme: "light",
+                        steps,
+                      },
+                      {
+                        id: "tablet",
+                        name: "Tablet (820×1180)",
+                        viewport: { width: 820, height: 1180 },
+                        colorScheme: "light",
+                        steps,
+                      },
+                      {
+                        id: "desktop",
+                        name: "Desktop (1440×900)",
+                        viewport: { width: 1440, height: 900 },
+                        colorScheme: "light",
+                        steps,
+                      },
+                      {
+                        id: "desktop-dark",
+                        name: "Desktop Dark (1440×900)",
+                        viewport: { width: 1440, height: 900 },
+                        colorScheme: "dark",
+                        steps,
+                      },
+                    ]
+                  : undefined,
+              });
+              const routes = res.items.map((item) => ({
+                name: item.name,
+                url: item.url,
+                snapshot: item.snapshot,
+                colorScheme: item.snapshot.colorScheme,
+              }));
+              const workspace: LocalWorkspace = {
+                id: crypto.randomUUID(),
+                name: name.trim(),
+                description: description.trim() || "マルチデバイス / Dark 一括比較",
+                url: routes[0]?.url || url.trim(),
+                routes,
+                defaultView: "canvas",
+                genre: normalizeGenre(category),
+                createdAt: new Date().toISOString(),
+                cover: cover ?? routes[0]?.snapshot?.imageUrl,
+              };
+              const stepDetails = res.items.flatMap((item) =>
+                (item.stepErrors ?? []).map(
+                  (se) =>
+                    `${item.name} / ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
+                ),
+              );
+              if (stepDetails.length) {
+                setStepWarning({ workspace, details: stepDetails });
+                setPending(false);
+                return;
+              }
+              await onSave(workspace);
+              return;
+            }
+            if (captureMode === "crawl") {
+              const res = await pwCrawlSpa({
+                url: resolvedUrl,
+                maxPages: 6,
+                maxDepth: 1,
+                viewport: { width: 1280, height: 800 },
+                captureSnapshots: true,
+                steps: steps.length ? steps : undefined,
+              });
+              if (!res.pages.length) {
+                setError("ページをクロールできませんでした。URL を確認してください。");
+                setPending(false);
+                return;
+              }
+              const routes = res.pages.map((pg) => ({
+                name: pg.title ? `${pg.title} (${routeLabel(pg.url)})` : routeLabel(pg.url),
+                url: pg.url,
+                snapshot: pg.snapshot ?? undefined,
+              }));
+              const workspace: LocalWorkspace = {
+                id: crypto.randomUUID(),
+                name: name.trim(),
+                description: description.trim() || `SPA 自動クロール (${routes.length} 画面)`,
+                url: routes[0].url,
+                routes,
+                defaultView: "canvas",
+                genre: normalizeGenre(category),
+                createdAt: new Date().toISOString(),
+                cover: cover ?? routes[0]?.snapshot?.imageUrl,
+              };
+              const stepDetails = res.pages.flatMap((pg) =>
+                (pg.stepErrors ?? []).map(
+                  (se) =>
+                    `${routeLabel(pg.url)} / ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
+                ),
+              );
+              if (stepDetails.length) {
+                setStepWarning({ workspace, details: stepDetails });
+                setPending(false);
+                return;
+              }
+              await onSave(workspace);
+              return;
+            }
             const routes = parsedRoutes.items.length ? parsedRoutes.items : undefined;
             await onSave({
               id: crypto.randomUUID(),
@@ -197,10 +374,14 @@ function NewWorkspace({
               defaultView: routes && routes.length > 1 ? "canvas" : undefined,
               genre: normalizeGenre(category),
               createdAt: new Date().toISOString(),
-              cover: file ? await thumbnail(file) : undefined,
+              cover,
             });
-          } catch {
-            setError("保存できませんでした。画像やブラウザの空き容量を確認してください。");
+          } catch (err) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "保存できませんでした。画像やブラウザの空き容量を確認してください。",
+            );
             setPending(false);
           }
         }}
@@ -219,29 +400,98 @@ function NewWorkspace({
           />
         </label>
         <label>
-          複数ルート（任意 · 無限キャンバスに一括配置）
-          <textarea
-            rows={4}
-            value={routesText}
-            onChange={(e) => setRoutesText(e.target.value)}
-            placeholder={"/home\n/work\n/settings"}
-          />
+          取り込み方法
+          <select
+            value={captureMode}
+            onChange={(e) =>
+              setCaptureMode(e.target.value as "live" | "snapshot" | "matrix" | "crawl")
+            }
+          >
+            <option value="live">ライブプレビュー（通常・iframe）</option>
+            <option value="snapshot">静止画＋DOM 解析（iframe 不可・外部サイト対応）</option>
+            <option value="matrix">マルチデバイス / Dark 一括比較（SP・Tablet・PC・Dark）</option>
+            <option value="crawl">SPA 画面遷移を自動収集（主要画面を一括クロール）</option>
+          </select>
         </label>
-        <p className="help">
-          1 行に 1 パス（または「画面名 | /path」）を書くと、プレビュー URL
-          を基準に全画面が無限キャンバスに横並びで開きます。
-        </p>
-        {parsedRoutes.items.length > 0 && (
-          <div className="bulk-route-preview" aria-label="展開されるルート">
-            <span>{parsedRoutes.items.length} 画面を無限キャンバスに横並び配置:</span>
-            <div className="bulk-route-pills">
-              {parsedRoutes.items.map((r) => (
-                <code className="bulk-route-pill" key={r.url}>
-                  {r.name}
-                </code>
-              ))}
+        {captureMode !== "live" && (
+          <details className="pw-advanced">
+            <summary>詳細設定（ログイン状態・撮影前操作）</summary>
+            <label>
+              撮影前ステップ（任意 · 1 行 1 操作）
+              <textarea
+                rows={2}
+                value={stepsText}
+                onChange={(e) => setStepsText(e.target.value)}
+                placeholder={"click #open-modal\nwait 300"}
+              />
+            </label>
+            <label>
+              ログイン状態（storageState JSON · 任意）
+              <textarea
+                rows={2}
+                value={authJson}
+                onChange={(e) => setAuthJson(e.target.value)}
+                placeholder='{"cookies":[...],"origins":[...]}'
+              />
+            </label>
+            <div className="pw-auth-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={!authJson.trim()}
+                onClick={async () => {
+                  if (!url.trim() || !validUrl(url.trim())) {
+                    setAuthMsg("先にプレビュー URL を入力してください。");
+                    return;
+                  }
+                  try {
+                    const parsed = JSON.parse(authJson);
+                    const saved = await pwSaveAuth(
+                      new URL(url.trim(), location.href).href,
+                      parsed as Record<string, unknown>,
+                    );
+                    setAuthMsg(`ログイン状態を保存しました (${saved.origin})`);
+                  } catch (e) {
+                    setAuthMsg(
+                      e instanceof Error ? e.message : "認証 JSON を解析できませんでした。",
+                    );
+                  }
+                }}
+              >
+                このオリジンのログイン状態を保存
+              </button>
+              {authMsg && <span className="help">{authMsg}</span>}
             </div>
-          </div>
+          </details>
+        )}
+        {captureMode === "live" && (
+          <>
+            <label>
+              複数ルート（任意 · 無限キャンバスに一括配置）
+              <textarea
+                rows={4}
+                value={routesText}
+                onChange={(e) => setRoutesText(e.target.value)}
+                placeholder={"/home\n/work\n/settings"}
+              />
+            </label>
+            <p className="help">
+              1 行に 1 パス（または「画面名 | /path」）を書くと、プレビュー URL
+              を基準に全画面が無限キャンバスに横並びで開きます。
+            </p>
+            {parsedRoutes.items.length > 0 && (
+              <div className="bulk-route-preview" aria-label="展開されるルート">
+                <span>{parsedRoutes.items.length} 画面を無限キャンバスに横並び配置:</span>
+                <div className="bulk-route-pills">
+                  {parsedRoutes.items.map((r) => (
+                    <code className="bulk-route-pill" key={r.url}>
+                      {r.name}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
         <label>
           ジャンル
@@ -269,12 +519,45 @@ function NewWorkspace({
           />
         </label>
         {error && <p role="alert">{error}</p>}
+        {stepWarning && (
+          <div role="alert" className="pw-step-warning">
+            <p>
+              <strong>静止画の撮影は完了しましたが、撮影前ステップの再現に失敗しました。</strong>
+              手順を修正して再撮影するか、操作前の画面のまま作成できます。
+            </p>
+            <ul>
+              {stepWarning.details.map((line, idx) => (
+                <li key={idx}>{line}</li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="btn"
+              disabled={pending}
+              onClick={async () => {
+                setPending(true);
+                try {
+                  await onSave(stepWarning.workspace);
+                } catch (err) {
+                  setError(
+                    err instanceof Error
+                      ? err.message
+                      : "保存できませんでした。画像やブラウザの空き容量を確認してください。",
+                  );
+                  setPending(false);
+                }
+              }}
+            >
+              操作前の画面のまま作成
+            </button>
+          </div>
+        )}
         <div className="dialog-actions">
           <a href={onClose} className="btn">
             キャンセル
           </a>
           <button disabled={pending} className="btn primary">
-            作成
+            {pending ? (captureMode === "live" ? "作成中…" : "撮影・作成中…") : "作成"}
           </button>
         </div>
       </form>
@@ -302,10 +585,15 @@ function GenreForm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          const normalized = normalizeGenre(name);
+          if (normalized === current) {
+            onSave();
+            return;
+          }
           try {
             localStorage.setItem(
               genreKey(workspace.id),
-              JSON.stringify({ name: normalizeGenre(name), updatedAt: new Date().toISOString() }),
+              JSON.stringify({ name: normalized, updatedAt: new Date().toISOString() }),
             );
             onSave();
           } catch {
@@ -353,7 +641,7 @@ export function WorkspaceGallery({
   reuseParent: boolean;
 }) {
   const [iconGenre, setIconGenre] = useState<string | null>(null);
-  const [removed, setRemoved] = useState<Workspace[]>([]),
+  const [removed, setRemoved] = useState<{ workspace: Workspace; gen: string }[]>([]),
     [trashError, setTrashError] = useState("");
   const [selecting, setSelecting] = useState(false),
     [selected, setSelected] = useState<string[]>([]);
@@ -422,7 +710,8 @@ export function WorkspaceGallery({
   }, [selecting]);
   void ackTick;
   const baseCatalog = catalog(config, local);
-  const allEntries = [...baseCatalog, ...artifactWorkspaces(config, artifacts, baseCatalog)]
+  const allArtifacts = artifactWorkspaces(config, artifacts, baseCatalog, true);
+  const allEntries = [...baseCatalog, ...allArtifacts]
     .map((w) => {
       const boardKey = storageKeyFor(w.config, !!w.selfReview, w.custom ? w.id : undefined);
       const rawBoard = loadBoard(boardKey, w.config);
@@ -433,29 +722,31 @@ export function WorkspaceGallery({
       );
       const board = liveUpdates.length ? applyAgentUpdates(rawBoard, liveUpdates) : rawBoard;
       const category = genreInfo(w);
-      const time = Math.max(
+      const activityTime = Math.max(
         timeOf(w.createdAt),
         timeOf(w.updatedAt),
-        timeOf(category.updatedAt),
         timeOf(board.updatedAt),
         board.marks.reduce((latest, m) => Math.max(latest, timeOf(m.resolution?.at)), 0),
         liveUpdates.reduce((latest, u) => Math.max(latest, timeOf(u.at)), 0),
       );
+      const time = Math.max(activityTime, timeOf(category.updatedAt));
       const agent = agents.find((a) => a.boundBoardKey === boardKey);
       const bucket = classifyWorkspace(
         board,
         agent,
-        time,
+        activityTime,
         reviewedAt(w.id),
         readManualBucket(w.id),
       );
+      const trashMeta = removedInfo(w.id);
       return {
         w,
         board,
         boardKey,
         genre: category.name,
         time,
-        removed: removedAt(w.id),
+        removed: trashMeta?.at ?? 0,
+        removedGen: trashMeta?.gen ?? "",
         agent,
         bucket,
       };
@@ -475,21 +766,65 @@ export function WorkspaceGallery({
   function markReviewed(id: string) {
     moveWorkspaceBucket(id, { column: "idle" });
   }
-  const entries = allEntries.filter((e) => !e.removed),
-    trashed = allEntries.filter((e) => e.removed).sort((a, b) => b.removed - a.removed);
-  function moveManyToTrash(workspaces: Workspace[], remove: boolean) {
-    if (!workspaces.length) return;
+  const activeBaseSingleUrls = new Set(
+    allEntries
+      .filter(
+        (e) => !e.removed && !e.w.id.startsWith("artifact:") && e.w.config.variants.length === 1,
+      )
+      .map((e) => new URL(e.w.config.variants[0].url, location.href).href),
+  );
+  const entries = allEntries.filter((e) => {
+    if (e.removed) return false;
+    if (e.w.id.startsWith("artifact:") && e.w.config.variants.length === 1) {
+      const singleUrl = new URL(e.w.config.variants[0].url, location.href).href;
+      if (activeBaseSingleUrls.has(singleUrl)) return false;
+    }
+    return true;
+  });
+  const trashed = allEntries.filter((e) => e.removed).sort((a, b) => b.removed - a.removed);
+  function moveManyToTrash(
+    workspaces: Workspace[],
+    remove: boolean,
+    expectedGens?: Map<string, string>,
+  ): boolean {
+    if (!workspaces.length) return true;
+    const snapshots = workspaces.map((w) => ({
+      w,
+      key: trashKey(w.id),
+      prev: localStorage.getItem(trashKey(w.id)),
+    }));
+    const created: { workspace: Workspace; gen: string }[] = [];
+    const written: { key: string; prev: string | null }[] = [];
     try {
-      const now = String(Date.now());
-      for (const w of workspaces) {
-        if (remove) localStorage.setItem(trashKey(w.id), now);
-        else localStorage.removeItem(trashKey(w.id));
+      const now = Date.now();
+      for (const item of snapshots) {
+        if (remove) {
+          const gen = crypto.randomUUID();
+          localStorage.setItem(item.key, JSON.stringify({ at: now, gen }));
+          written.push({ key: item.key, prev: item.prev });
+          created.push({ workspace: item.w, gen });
+        } else {
+          const expectedGen = expectedGens?.get(item.w.id);
+          if (expectedGen && removedInfo(item.w.id)?.gen !== expectedGen) continue;
+          localStorage.removeItem(item.key);
+          written.push({ key: item.key, prev: item.prev });
+        }
       }
       setTrashError("");
-      setRemoved(remove ? workspaces : []);
+      setRemoved(remove ? created : []);
       setLocal(readWorkspaces());
+      return true;
     } catch {
+      for (const entry of written.reverse()) {
+        try {
+          if (entry.prev === null) localStorage.removeItem(entry.key);
+          else localStorage.setItem(entry.key, entry.prev);
+        } catch {
+          /* Best-effort rollback on quota failure. */
+        }
+      }
       setTrashError("ゴミ箱の変更を保存できませんでした。");
+      return false;
     }
   }
   const genres = [...new Set(entries.map((e) => e.genre))];
@@ -513,7 +848,9 @@ export function WorkspaceGallery({
   const visibleIds = new Set(visible.map((e) => e.w.id));
   const selectedIds = selected.filter((id) => visibleIds.has(id));
   const selectedWorkspaces = visible.filter((e) => selectedIds.includes(e.w.id)).map((e) => e.w);
-  const removedStillTrashed = removed.filter((w) => trashed.some((e) => e.w.id === w.id));
+  const removedStillTrashed = removed.filter((item) =>
+    trashed.some((e) => e.w.id === item.workspace.id && e.removedGen === item.gen),
+  );
   const back = galleryUrl(genre, layout);
   function toggleSelect(id: string) {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -528,8 +865,7 @@ export function WorkspaceGallery({
   }
   function confirmRemoveSelected() {
     if (!selectedWorkspaces.length) return;
-    moveManyToTrash(selectedWorkspaces, true);
-    exitSelect();
+    if (moveManyToTrash(selectedWorkspaces, true)) exitSelect();
   }
   return (
     <div
@@ -538,9 +874,8 @@ export function WorkspaceGallery({
       data-scope-source="src/WorkspaceGallery.tsx"
     >
       <header className="topbar">
-        <div className="brand">
-          <img src="/scope.svg" alt="" />
-          <span>Scope</span>
+        <div className="brand" title="Scope">
+          <img src="/scope.svg" alt="Scope" />
         </div>
         <span className="brand-divider" />
         <span className="local-state">
@@ -589,7 +924,7 @@ export function WorkspaceGallery({
           </div>
         )}
       </header>
-      {trashError && <p role="alert">{trashError}</p>}
+      {trashError && !globalFeedback && <p role="alert">{trashError}</p>}
       {creating ? (
         <NewWorkspace
           genres={genres}
@@ -602,6 +937,8 @@ export function WorkspaceGallery({
                 id: "r" + (i + 1),
                 name: r.name,
                 url: r.url,
+                snapshot: r.snapshot,
+                colorScheme: r.colorScheme,
               }));
               const wsConfig: Config = { ...config, project: w.name, variants };
               const key = storageKeyFor(wsConfig, false, w.id);
@@ -626,10 +963,24 @@ export function WorkspaceGallery({
           entries={entries}
           backHref={back}
           reuseParent={reuseParent}
+          saveError={trashError}
           onMoveNote={(boardKey, board, markId, nextStatus) => {
             try {
-              if (persistMovedBoardNote(boardKey, board, markId, nextStatus))
+              setTrashError("");
+              if (
+                persistMovedBoardNote(boardKey, board, markId, nextStatus, (ok, err) => {
+                  if (ok) {
+                    setTrashError("");
+                    setAckTick((n) => n + 1);
+                  } else {
+                    setTrashError(
+                      `フィードバックの状態をサーバーへ保存できませんでした（${err || "通信エラー"}）。`,
+                    );
+                  }
+                })
+              ) {
                 setAckTick((n) => n + 1);
+              }
             } catch {
               setTrashError("フィードバックの状態を保存できませんでした。");
             }
@@ -675,18 +1026,29 @@ export function WorkspaceGallery({
         >
           <div className="gallery-head">
             <div>
-              <h1>ワークスペース</h1>
-              <span className="counter">{entries.length}</span>
+              <h1 id="workspace-heading">ワークスペース</h1>
+              <span className="counter">
+                {genre ? `${visible.length} / ${entries.length}` : entries.length}
+              </span>
             </div>
           </div>
           {removedStillTrashed.length > 0 && (
             <div className="gallery-notice" role="status">
               <span>
                 {removedStillTrashed.length === 1
-                  ? `${removedStillTrashed[0].name} をゴミ箱に移しました。`
+                  ? `${removedStillTrashed[0].workspace.name} をゴミ箱に移しました。`
                   : `${removedStillTrashed.length} 件のワークスペースをゴミ箱に移しました。`}
               </span>
-              <button className="link" onClick={() => moveManyToTrash(removedStillTrashed, false)}>
+              <button
+                className="link"
+                onClick={() =>
+                  moveManyToTrash(
+                    removedStillTrashed.map((item) => item.workspace),
+                    false,
+                    new Map(removedStillTrashed.map((item) => [item.workspace.id, item.gen])),
+                  )
+                }
+              >
                 元に戻す
               </button>
             </div>
@@ -726,7 +1088,7 @@ export function WorkspaceGallery({
             })}
           </nav>
           <div className="feed-head">
-            <h2>{genre ? genre + " の新着" : "新着"}</h2>
+            <h2 id="workspace-feed-heading">{genre ? genre + " の新着" : "新着"}</h2>
             <nav aria-label="ワークスペースの表示">
               <a
                 href={galleryUrl(genre, "timeline")}
@@ -823,14 +1185,19 @@ export function WorkspaceGallery({
                 const { w, board, genre: category, agent, bucket } = entry;
                 const isSelected = selecting && selectedIds.includes(w.id);
                 const isDragging = dragWorkspaceId === w.id;
-                const counts = { todo: 0, active: 0, done: 0 };
+                const counts = { todo: 0, sent: 0, doing: 0, done: 0 };
                 for (const m of board.marks) {
                   const s = statusOf(m);
                   if (s === "todo") counts.todo++;
-                  else if (s === "sent" || s === "doing") counts.active++;
+                  else if (s === "sent") counts.sent++;
+                  else if (s === "doing") counts.doing++;
                   else counts.done++;
                 }
-                const canAck = !selecting && bucket.column === "review" && counts.todo === 0;
+                const canAck =
+                  !selecting &&
+                  bucket.column === "review" &&
+                  counts.todo === 0 &&
+                  counts.sent === 0;
                 const body = (
                   <>
                     {w.cover ? (
@@ -853,8 +1220,11 @@ export function WorkspaceGallery({
                         )}
                       </div>
                       <div className="gk-counts">
-                        {counts.active > 0 && (
-                          <span className="gk-pill doing">対応中 {counts.active}</span>
+                        {counts.doing > 0 && (
+                          <span className="gk-pill doing">対応中 {counts.doing}</span>
+                        )}
+                        {counts.sent > 0 && (
+                          <span className="gk-pill sent">出力済み {counts.sent}</span>
                         )}
                         {counts.todo > 0 && (
                           <span className="gk-pill todo">未出力 {counts.todo}</span>
@@ -862,7 +1232,7 @@ export function WorkspaceGallery({
                         {counts.done > 0 && (
                           <span className="gk-pill done">完了 {counts.done}</span>
                         )}
-                        {counts.active + counts.todo + counts.done === 0 && (
+                        {counts.doing + counts.sent + counts.todo + counts.done === 0 && (
                           <span className="gk-pill idle">{board.variants.length} 候補</span>
                         )}
                       </div>

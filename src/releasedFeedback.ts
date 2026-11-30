@@ -39,6 +39,31 @@ function matches(mark: Mark, receipt: FeedbackResolution, viewport: Size) {
   return target.bounds?.length === 4 && bounds.every((v, i) => Math.round(v) === target.bounds[i]);
 }
 
+function hasOtherMatchingWorkspace(
+  currentKey: string,
+  receipt: FeedbackResolution,
+  viewport: Size,
+): boolean {
+  if (typeof localStorage === "undefined" || receipt.boardKey !== undefined) return false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k === currentKey || !k.startsWith("scope.board.")) continue;
+      const raw = localStorage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<Board> | null;
+      if (!parsed || !Array.isArray(parsed.marks)) continue;
+      const hits = parsed.marks.filter(
+        (m) => matches(m, receipt, viewport) && m.view?.href === receipt.workspace?.href,
+      );
+      if (hits.length === 1) return true;
+    }
+  } catch {
+    /* Storage inspection is best-effort. */
+  }
+  return false;
+}
+
 export function reconcileFeedback(
   board: Board,
   key: string,
@@ -74,6 +99,7 @@ export function reconcileFeedback(
         matches(m, r, viewport) && (r.boardKey !== undefined || m.view?.href === r.workspace!.href),
     );
     if (hits.length !== 1) continue;
+    if (r.boardKey === undefined && hasOtherMatchingWorkspace(key, r, viewport)) continue;
     const mark = hits[0];
     // Keep an existing explanation, including a user's explicit decision to reopen it.
     const hasDecision =

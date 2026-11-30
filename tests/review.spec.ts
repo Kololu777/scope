@@ -61,7 +61,7 @@ test("inspect underlying element, pass input through, export a real PNG and prom
   page,
 }, info) => {
   await openJournalFixture(page);
-  await page.getByRole("tab", { name: "レイアウト" }).click();
+  await page.getByRole("button", { name: "要素を調べるツール" }).click();
   await page
     .locator(".overlay")
     .first()
@@ -140,7 +140,9 @@ test("cross-origin component bridge measures the live DOM and captures changed U
     await expect(page.frameLocator("iframe").getByRole("button")).toHaveText("42");
     await page.keyboard.press("m");
     await expect(page.getByRole("switch")).toHaveAttribute("aria-checked", "true");
-    await page.getByRole("tab", { name: "レイアウト" }).click();
+    const inspectBtn = page.getByRole("button", { name: "要素を調べるツール" });
+    await expect(inspectBtn).toBeEnabled();
+    await inspectBtn.click();
     await page.locator(".overlay").click({ position: { x: 12, y: 10 } });
     await expect(page.locator(".measurement code")).toHaveText("#component");
     await page.keyboard.press("p");
@@ -318,7 +320,7 @@ test("review the current Scope board, interact with it, and export its rendered 
   );
   await expect(outerSwitch).toHaveAttribute("aria-checked", "false");
 
-  await page.getByRole("tab", { name: "レイアウト" }).click();
+  await page.getByRole("button", { name: "要素を調べるツール" }).click();
   const heading = (await inner
     .getByRole("heading", { name: "インスペクター", exact: true })
     .boundingBox())!;
@@ -598,24 +600,8 @@ test("arrow, ellipse, and text tools open the sharp anchored editor without blur
   await expect(ellipseDialog).toHaveCount(0);
   await expect(layer.locator(".comment-bubble")).toHaveCount(0);
 
-  // Text
-  await page.getByRole("button", { name: "テキストツール" }).click();
-  await layer.click({ position: { x: area.width * 0.28, y: area.height * 0.68 } });
-  const textDialog = page.getByRole("dialog", { name: /テキスト #3/ });
-  const textLabel = layer.locator(".canvas-text");
-  await expect(textDialog).toBeVisible();
-  await expect(textDialog).toHaveAttribute("data-layout", "edge");
-  expect(await textDialog.evaluate((el) => getComputedStyle(el, "::backdrop").backdropFilter)).toBe(
-    "none",
-  );
-  await expect(textLabel).toBeVisible();
-  await expect(layer.locator(".comment-bubble")).toHaveCount(0);
-  await expect(textDialog.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
-  await expectNoOverlap((await textLabel.boundingBox())!, (await textDialog.boundingBox())!);
-  await textDialog.getByRole("textbox", { name: "フィードバック" }).fill("見出しを短く");
-  await textDialog.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(textDialog).toHaveCount(0);
-  await expect(textLabel).toHaveText("見出しを短く");
+  // Text tool is omitted from the dock (Agent-first review uses comments and shapes).
+  await expect(page.getByRole("button", { name: "テキストツール" })).toHaveCount(0);
 
   // Re-editing an existing ellipse from its pin also stays sharp and unblurred
   await layer.locator(".mark-pin", { hasText: "2" }).click();
@@ -771,6 +757,162 @@ test("cross-origin page without scope-bridge.js can be captured via current-tab 
     await page.getByRole("button", { name: "このタブから直接スクショを撮る" }).click();
     await expect(page.locator("img.export-preview")).toBeVisible({ timeout: 10000 });
     await expect(page.locator("html")).not.toHaveClass(/scope-tab-capturing/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("layout highlight badge renders outside the box and flips or clamps near edges", async ({
+  page,
+  request,
+}) => {
+  const config = await (await request.get("/scope.config.json")).json();
+  await page.route("**/layout-badge-fixture.html", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `<!doctype html><html><body style="margin:0;position:relative;width:1280px;height:720px;background:#fff">
+        <div id="full" style="position:absolute;inset:0"></div>
+        <span id="top" style="position:absolute;left:200px;top:0;width:120px;height:48px;display:block;background:#eef">Top</span>
+        <span id="mid" style="position:absolute;left:240px;top:260px;width:111px;height:225px;display:block;background:#efe">Mid</span>
+        <span id="right" style="position:absolute;left:1190px;top:260px;width:80px;height:60px;display:block;background:#fee">Right</span>
+      </body></html>`,
+    }),
+  );
+  await page.route("**/scope.config.json", (r) =>
+    r.fulfill({
+      json: {
+        ...config,
+        project: "Layout Badge Test",
+        viewport: { width: 1280, height: 720 },
+        variants: [{ id: "single", name: "Fixture", url: "/layout-badge-fixture.html" }],
+      },
+    }),
+  );
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "要素を調べるツール" }).click();
+
+  const overlay = page.locator(".overlay").first();
+  const highlight = page.locator(".element-highlight");
+  const badge = page.locator(".element-highlight span");
+  const ovBox = (await overlay.boundingBox())!;
+
+  const clickAtViewport = async (vx: number, vy: number) => {
+    await overlay.click({
+      position: {
+        x: (vx / 1280) * ovBox.width,
+        y: (vy / 720) * ovBox.height,
+      },
+    });
+  };
+
+  // 1. Mid-page element: badge sits outside above the highlight rectangle.
+  await clickAtViewport(295, 340);
+  await expect(page.locator(".measurement code")).toHaveText("#mid");
+  await expect(badge).toHaveAttribute("data-placement", "top");
+  await expect(badge).toContainText("span · 111 × 225");
+  const midBox = (await highlight.boundingBox())!;
+  const midBadge = (await badge.boundingBox())!;
+  expect(midBadge.y + midBadge.height).toBeLessThanOrEqual(midBox.y + 0.5);
+  expect(midBadge.y).toBeGreaterThanOrEqual(ovBox.y - 0.5);
+  expect(midBadge.x).toBeGreaterThanOrEqual(ovBox.x - 0.5);
+
+  // 2. Top-edge element: flips outside below the highlight rectangle so interior stays clear.
+  await clickAtViewport(250, 20);
+  await expect(page.locator(".measurement code")).toHaveText("#top");
+  await expect(badge).toHaveAttribute("data-placement", "bottom");
+  const topBox = (await highlight.boundingBox())!;
+  const topBadge = (await badge.boundingBox())!;
+  expect(topBadge.y).toBeGreaterThanOrEqual(topBox.y + topBox.height - 0.5);
+  expect(topBadge.y + topBadge.height).toBeLessThanOrEqual(ovBox.y + ovBox.height + 0.5);
+
+  // 3. Right-edge element: stays outside above, clamped inside overlay right edge.
+  await clickAtViewport(1230, 290);
+  await expect(page.locator(".measurement code")).toHaveText("#right");
+  await expect(badge).toHaveAttribute("data-placement", "top");
+  const rightBox = (await highlight.boundingBox())!;
+  const rightBadge = (await badge.boundingBox())!;
+  expect(rightBadge.y + rightBadge.height).toBeLessThanOrEqual(rightBox.y + 0.5);
+  expect(rightBadge.x + rightBadge.width).toBeLessThanOrEqual(ovBox.x + ovBox.width + 0.5);
+
+  // 4. Full-viewport element: falls back inside when neither top nor bottom has outside room.
+  await clickAtViewport(600, 600);
+  await expect(page.locator(".measurement code")).toHaveText("#full");
+  await expect(badge).toHaveAttribute("data-placement", "inside");
+  const fullBadge = (await badge.boundingBox())!;
+  expect(fullBadge.y).toBeGreaterThanOrEqual(ovBox.y - 0.5);
+  expect(fullBadge.y + fullBadge.height).toBeLessThanOrEqual(ovBox.y + ovBox.height + 0.5);
+});
+
+test("dock inspect tool disables on unbridged cross-origin, disarms on candidate switch, and coexists with notes/diagnostics", async ({
+  page,
+  request,
+}) => {
+  const server = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<body style="margin:0;background:#1e293b;color:#fff;padding:24px"><h1>No Bridge</h1></body>`,
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const crossUrl = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    const config = await (await request.get("/scope.config.json")).json();
+    await page.route("**/scope.config.json", (r) =>
+      r.fulfill({
+        json: {
+          ...config,
+          project: "Inspect Gate Test",
+          viewport: { width: 1280, height: 720 },
+          variants: [
+            { id: "local", name: "Same Origin", url: "/counter/" },
+            { id: "remote", name: "No Bridge", url: crossUrl },
+          ],
+        },
+      }),
+    );
+
+    await page.goto("/");
+    const inspectBtn = page.getByRole("button", { name: "要素を調べるツール" });
+
+    // Candidate A (same-origin) enables the dock inspect button.
+    await expect(inspectBtn).toBeEnabled();
+    await expect(page.getByRole("tab", { name: /注釈/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /診断/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /レイアウト/ })).toHaveCount(0);
+
+    // Switch to Diagnostics tab, arm Inspect (I) — Diagnostics tab stays visible alongside Layout slot!
+    await page.getByRole("tab", { name: /診断/ }).click();
+    await inspectBtn.click();
+    await expect(inspectBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("tab", { name: /診断/ })).toHaveAttribute("aria-selected", "true");
+    await page
+      .getByRole("article", { name: /^候補 A/ })
+      .locator(".overlay")
+      .click({ position: { x: 100, y: 100 } });
+    await expect(page.locator(".measurement")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "画面の自動診断" })).toBeVisible();
+
+    // Clicking Candidate B (unbridged cross-origin) activates B, disarms inspect, and disables button (TLA+ ToolNeverArmedWhenDisabled + NoFalseEnable).
+    await page
+      .getByRole("article", { name: /^候補 B/ })
+      .locator(".candidate-title")
+      .click();
+    await expect(inspectBtn).toBeDisabled({ timeout: 5000 });
+    await expect(inspectBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Keyboard shortcut 'i' must NOT arm inspect while disabled.
+    await page.keyboard.press("i");
+    await expect(inspectBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".layout-slot-status.unavailable")).toContainText("DOM 未接続");
+
+    // Switching back to Candidate A re-enables the button immediately.
+    await page
+      .getByRole("article", { name: /^候補 A/ })
+      .locator(".candidate-title")
+      .click();
+    await expect(inspectBtn).toBeEnabled();
   } finally {
     server.closeAllConnections();
     server.close();

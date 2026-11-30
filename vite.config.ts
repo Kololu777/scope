@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { build } from "esbuild";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { createAgentBridge } from "./scripts/agent-bridge.mjs";
 import { listLocalArtifacts } from "./scripts/local-artifacts.mjs";
@@ -117,12 +118,23 @@ function localArtifacts(): Plugin {
   };
 }
 function agentBridge(): Plugin {
-  const port = Number(process.env.PORT || 0);
-  const boardsDir = port === 5175 ? null : join(".scope-local", "boards", "dev");
-  const bridge = createAgentBridge({ boardsDir });
   return {
     name: "scope-agent-bridge",
     configureServer(server) {
+      const isTest =
+        server.config.server.port === 5175 ||
+        Number(process.env.PORT || 0) === 5175 ||
+        process.argv.includes("5175");
+      const testRuntime = join(tmpdir(), "scope-test-runtime");
+      const bridge = createAgentBridge(
+        isTest
+          ? {
+              runtimeDir: testRuntime,
+              snapshotsDir: join(testRuntime, "snapshots"),
+              boardsDir: null,
+            }
+          : { boardsDir: join(".scope-local", "boards", "dev") },
+      );
       server.middlewares.use((req, res, next) => {
         void bridge.middleware(req, res, next);
       });
@@ -137,6 +149,9 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5174,
     strictPort: true,
+    fs: {
+      deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.scope-local/**", "**/pw-auth/**"],
+    },
     watch: { ignored: ["**/.scope-local/**"] },
   },
 });

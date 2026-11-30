@@ -26,6 +26,19 @@ async function openBoard() {
   const params = new URLSearchParams(location.search);
 
   // Sample / demo iframe routes are dynamically imported so embedded iframes never load the full Scope app.
+  if (params.has("annotation-move-card")) {
+    const { AnnotationMoveCardPage } = await import("./AnnotationMoveCards");
+    const cardId = params.get("annotation-move-card") ?? "concurrent";
+    document.title = "注釈の移動レビュー — " + cardId;
+    root.render(<AnnotationMoveCardPage id={cardId} />);
+    return;
+  }
+  if (params.has("annotation-move-demo")) {
+    const { AnnotationMoveDemo } = await import("./AnnotationMoveDemo");
+    document.title = "注釈の移動デモ — Scope";
+    root.render(<AnnotationMoveDemo />);
+    return;
+  }
   const replay = rectangleOptions.find((o) => o.id === params.get("replay"));
   if (replay) {
     root.render(<RectangleReplay option={replay} />);
@@ -79,12 +92,107 @@ async function openBoard() {
       return;
     }
   }
+  if (params.has("prompt-export-gemini")) {
+    const { promptExportGeminiOptions, PromptExportGeminiSample } =
+      await import("./PromptExportSamples");
+    const sample = promptExportGeminiOptions.find(
+      (o) => o.id === params.get("prompt-export-gemini"),
+    );
+    if (sample) {
+      document.title = sample.name + " — Scope";
+      root.render(<PromptExportGeminiSample mode={sample.id} />);
+      return;
+    }
+  }
+  if (params.has("prompt-export-codex")) {
+    const { promptExportCodexOptions, PromptExportCodexSample } =
+      await import("./PromptExportCodexSamples");
+    const sample = promptExportCodexOptions.find((o) => o.id === params.get("prompt-export-codex"));
+    if (sample) {
+      document.title = sample.name + " — Scope";
+      root.render(<PromptExportCodexSample mode={sample.id} />);
+      return;
+    }
+  }
+  if (params.has("prompt-export-v2-gemini")) {
+    const { promptExportV2GeminiOptions, PromptExportV2GeminiSample } =
+      await import("./PromptExportV2Samples");
+    const sample = promptExportV2GeminiOptions.find(
+      (o) => o.id === params.get("prompt-export-v2-gemini"),
+    );
+    if (sample) {
+      document.title = sample.name + " — Scope";
+      root.render(<PromptExportV2GeminiSample mode={sample.id} />);
+      return;
+    }
+  }
+  if (params.has("prompt-export-v2-codex")) {
+    const { promptExportV2CodexOptions, PromptExportV2CodexSample } =
+      await import("./PromptExportV2CodexSamples");
+    const sample = promptExportV2CodexOptions.find(
+      (o) => o.id === params.get("prompt-export-v2-codex"),
+    );
+    if (sample) {
+      document.title = sample.name + " — Scope";
+      root.render(<PromptExportV2CodexSample mode={sample.id} />);
+      return;
+    }
+  }
+  if (params.has("connect-sample")) {
+    const { connectShapeOptions, ConnectShapeSample } = await import("./ConnectShapeSamples");
+    const connectSample = connectShapeOptions.find((o) => o.id === params.get("connect-sample"));
+    if (connectSample) {
+      document.title = connectSample.name + " — Scope";
+      root.render(<ConnectShapeSample mode={connectSample.id} />);
+      return;
+    }
+  }
+  if (params.has("connect-replay")) {
+    const { connectShapeOptions, ConnectShapeReplay } = await import("./ConnectShapeSamples");
+    const connectReplay = connectShapeOptions.find((o) => o.id === params.get("connect-replay"));
+    if (connectReplay) {
+      document.title = connectReplay.name + " — Scope";
+      root.render(<ConnectShapeReplay mode={connectReplay.id} />);
+      return;
+    }
+  }
   if (params.has("wireframe-page")) {
     const { wireframeDemoRoutes, WireframeDemoPage } = await import("./WireframeDemoPages");
     const wireframePage = wireframeDemoRoutes.find((r) => r.id === params.get("wireframe-page"));
     if (wireframePage) {
       document.title = wireframePage.name + " — Wireframe Demo";
       root.render(<WireframeDemoPage page={wireframePage.id} />);
+      return;
+    }
+  }
+  if (params.has("pw-demo")) {
+    const { isPlaywrightDemoPageId, PlaywrightDemoPage } = await import("./PlaywrightDemoPages");
+    const raw = params.get("pw-demo");
+    if (raw && isPlaywrightDemoPageId(raw)) {
+      document.title = "Playwright Demo — " + raw;
+      root.render(<PlaywrightDemoPage page={raw} />);
+      return;
+    }
+  }
+  if (params.has("diag-prompt-sample")) {
+    const { isDiagnosticsPromptOptionId, diagnosticsPromptOptions, DiagnosticsPromptSample } =
+      await import("./DiagnosticsPromptSamples");
+    const raw = params.get("diag-prompt-sample");
+    if (raw && isDiagnosticsPromptOptionId(raw)) {
+      const option = diagnosticsPromptOptions.find((o) => o.id === raw);
+      document.title = (option?.name ?? raw) + " — Scope";
+      root.render(<DiagnosticsPromptSample mode={raw} />);
+      return;
+    }
+  }
+  if (params.has("layout-coexist-sample")) {
+    const { isLayoutCoexistOptionId, layoutCoexistOptions, LayoutCoexistSample } =
+      await import("./LayoutCoexistSamples");
+    const raw = params.get("layout-coexist-sample");
+    if (raw && isLayoutCoexistOptionId(raw)) {
+      const option = layoutCoexistOptions.find((o) => o.id === raw);
+      document.title = (option?.name ?? raw) + " — Scope";
+      root.render(<LayoutCoexistSample mode={raw} />);
       return;
     }
   }
@@ -96,7 +204,7 @@ async function openBoard() {
   const artifactParam = params.get("artifact")?.trim() ?? "";
   const id =
     params.get("workspace") ??
-    review ??
+    (review === "scope" && params.get("demo") === "annotation-move" ? "annotation-move" : review) ??
     (configParam
       ? "config-" +
         (configParam
@@ -134,7 +242,31 @@ async function openBoard() {
     !externalConfig &&
     (res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html")));
   if (!res.ok && !missing) throw new Error(`${configUrl} を読み込めませんでした。`);
-  const config = parseConfig(missing ? {} : await res.json());
+  const parsedConfig = parseConfig(missing ? {} : await res.json());
+  let config = parsedConfig;
+  if (externalConfig) {
+    try {
+      const rootRes = await fetch("/scope.config.json", { cache: "no-store" });
+      if (rootRes.ok && !rootRes.headers.get("content-type")?.includes("text/html")) {
+        const rootJson = (await rootRes.json()) as {
+          feedbackResolutions?: typeof parsedConfig.feedbackResolutions;
+        };
+        if (Array.isArray(rootJson?.feedbackResolutions) && rootJson.feedbackResolutions.length) {
+          const merged = [...(parsedConfig.feedbackResolutions ?? [])];
+          const seenIds = new Set(merged.map((r) => r?.id));
+          for (const r of rootJson.feedbackResolutions) {
+            if (r?.id && !seenIds.has(r.id)) {
+              seenIds.add(r.id);
+              merged.push(r);
+            }
+          }
+          config = { ...parsedConfig, feedbackResolutions: merged };
+        }
+      }
+    } catch {
+      /* External config can still open if root config is unavailable. */
+    }
+  }
 
   if (externalConfig) {
     const { App } = await import("./App");
@@ -158,6 +290,13 @@ async function openBoard() {
     const { WorkspaceGallery } = await import("./WorkspaceGallery");
     document.title = "ワークスペース — Scope";
     root.render(<WorkspaceGallery config={config} reuseParent={depth >= 2} />);
+    return;
+  }
+
+  if (review === "header-count") {
+    const { HeaderCountSamples } = await import("./HeaderCountSamples");
+    document.title = "ヘッダー画面数 UI 比較（4案） — Scope";
+    root.render(<HeaderCountSamples />);
     return;
   }
 
@@ -245,6 +384,180 @@ async function openBoard() {
               url: "/?canvas-toolbar-sample=" + o.id,
             })),
           }}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "prompt-export") {
+    const [{ promptExportGeminiOptions }, { promptExportCodexOptions }] = await Promise.all([
+      import("./PromptExportSamples"),
+      import("./PromptExportCodexSamples"),
+    ]);
+    const geminiVariants = promptExportGeminiOptions.map((o) => ({
+      id: "gemini-" + o.id,
+      name: o.name,
+      url: "/?prompt-export-gemini=" + o.id,
+    }));
+    const codexVariants = promptExportCodexOptions.map((o) => ({
+      id: "codex-" + o.id,
+      name: o.name,
+      url: "/?prompt-export-codex=" + o.id,
+    }));
+    const initialPositions: Record<string, { x: number; y: number }> = {};
+    geminiVariants.forEach((v, i) => {
+      initialPositions[v.id] = { x: i * 680, y: 0 };
+    });
+    codexVariants.forEach((v, i) => {
+      initialPositions[v.id] = { x: i * 680, y: 512 };
+    });
+    document.title = "プロンプト出力のあるべき姿（8案比較） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "プロンプト出力のあるべき姿（Gemini 4案 + Codex 4案）",
+            viewport: { width: 1200, height: 760 },
+            variants: [...geminiVariants, ...codexVariants],
+          }}
+          defaultView="canvas"
+          initialPositions={initialPositions}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "prompt-export-v2") {
+    const [{ promptExportV2GeminiOptions }, { promptExportV2CodexOptions }] = await Promise.all([
+      import("./PromptExportV2Samples"),
+      import("./PromptExportV2CodexSamples"),
+    ]);
+    const geminiVariants = promptExportV2GeminiOptions.map((o) => ({
+      id: "gemini-v2-" + o.id,
+      name: o.name,
+      url: "/?prompt-export-v2-gemini=" + o.id,
+    }));
+    const codexVariants = promptExportV2CodexOptions.map((o) => ({
+      id: "codex-v2-" + o.id,
+      name: o.name,
+      url: "/?prompt-export-v2-codex=" + o.id,
+    }));
+    const initialPositions: Record<string, { x: number; y: number }> = {};
+    geminiVariants.forEach((v, i) => {
+      initialPositions[v.id] = { x: i * 680, y: 0 };
+    });
+    codexVariants.forEach((v, i) => {
+      initialPositions[v.id] = { x: i * 680, y: 512 };
+    });
+    document.title = "プロンプト出力 V2 · 1ページ完結（8案比較） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "プロンプト出力 V2 · 1ページ完結（Gemini 4案 + Codex 4案）",
+            viewport: { width: 1200, height: 760 },
+            variants: [...geminiVariants, ...codexVariants],
+          }}
+          defaultView="canvas"
+          initialPositions={initialPositions}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "connect-shapes") {
+    const { connectShapeOptions } = await import("./ConnectShapeSamples");
+    const liveBoard = params.get("live") === "1";
+    document.title = "四角形のどこからでも線が出る UI（4案比較） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "四角形のどこからでも線が出る UI（4案）",
+            viewport: { width: 920, height: 580 },
+            variants: connectShapeOptions.map((o) => ({
+              id: o.id,
+              name: o.name,
+              url: (liveBoard ? "/?connect-sample=" : "/?connect-replay=") + o.id,
+            })),
+          }}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "layout-coexist") {
+    const { layoutCoexistOptions } = await import("./LayoutCoexistSamples");
+    document.title = "レイアウト共存 UI 比較（8案: Gemini 4案 ＋ Codex 4案） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "レイアウト共存 UI 比較（8案）",
+            viewport: { width: 1180, height: 760 },
+            variants: layoutCoexistOptions.map((o) => ({
+              id: o.id,
+              name: o.name,
+              url: "/?layout-coexist-sample=" + o.id,
+            })),
+          }}
+          defaultView="canvas"
+          defaultAnnotate={false}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "diagnostics-prompt") {
+    const { diagnosticsPromptOptions } = await import("./DiagnosticsPromptSamples");
+    document.title = "診断プロンプト出力 UI 比較（8案: Gemini 4案 ＋ Codex 4案） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "診断プロンプト出力 UI 比較（8案）",
+            viewport: { width: 1180, height: 760 },
+            variants: diagnosticsPromptOptions.map((o) => ({
+              id: o.id,
+              name: o.name,
+              url: "/?diag-prompt-sample=" + o.id,
+            })),
+          }}
+          defaultView="canvas"
+          defaultAnnotate={false}
+          selfReview={false}
+        />
+      </ShortcutStyle.Provider>,
+    );
+    return;
+  }
+  if (review === "playwright") {
+    const { playwrightDemoRoutes } = await import("./PlaywrightDemoPages");
+    document.title = "Playwright 統合デモ（4本柱） — Scope";
+    root.render(
+      <ShortcutStyle.Provider value={null}>
+        <App
+          config={{
+            ...config,
+            project: "Playwright 統合デモ（4本柱）",
+            viewport: { width: 1120, height: 840 },
+            variants: playwrightDemoRoutes.map((r) => ({
+              id: r.id,
+              name: r.name,
+              url: r.url,
+            })),
+          }}
+          defaultView="canvas"
           selfReview={false}
         />
       </ShortcutStyle.Provider>,
@@ -358,6 +671,39 @@ async function openBoard() {
     return;
   }
   document.title = workspace.name + " — Scope";
+  if (workspace.id === "annotation-move" && params.get("demo") === "annotation-move") {
+    const [{ annotationMoveBoard }, { AnnotationMoveGuide }] = await Promise.all([
+      import("./annotationMoveBoard"),
+      import("./AnnotationMoveGuide"),
+    ]);
+    root.render(
+      <App
+        config={annotationMoveBoard(config)}
+        renderGuide={(v) => <AnnotationMoveGuide key={v.id} id={v.id} />}
+        selfReview={false}
+        defaultView="single"
+        defaultAnnotate={true}
+      />,
+    );
+    return;
+  }
+  if (workspace.id === "annotation-move" && params.has("recordings")) {
+    // Keep the original comparison board and its saved feedback accessible.
+    root.render(
+      <App
+        config={{
+          ...config,
+          project: workspace.name,
+          viewport: { width: 1040, height: 640 },
+          variants: [{ id: "movement", name: "操作の比較", url: "/?annotation-move-demo" }],
+        }}
+        selfReview={false}
+        defaultView="single"
+        defaultAnnotate={false}
+      />,
+    );
+    return;
+  }
   const keyParam = params.get("keys");
   const keyMode: KeyStyle | null =
     keyParam === "footer" || keyParam === "captions" || keyParam === "guide" || keyParam === "hover"
@@ -380,6 +726,7 @@ async function openBoard() {
         customId={workspace.custom ? workspace.id : undefined}
         defaultView={initialView}
         flowLayout={workspace.flowLayout}
+        defaultAnnotate={workspace.defaultAnnotate}
         rectangleMode={trial?.id}
         trial={!!trial}
       />

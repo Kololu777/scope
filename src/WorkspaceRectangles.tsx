@@ -17,7 +17,14 @@ type Props = {
   onDisarm: () => void;
   onSelect: (id: string | null) => void;
   onEdit: (m: Mark) => void;
-  onGeometry: (id: string, a: Point, b: Point, extra?: Shape[]) => void;
+  onGeometry: (
+    id: string,
+    a: Point,
+    b: Point,
+    extra?: Shape[],
+    part?: number | "all",
+    shapeId?: string,
+  ) => void;
 };
 
 function viewport() {

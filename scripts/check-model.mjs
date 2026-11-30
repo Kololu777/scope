@@ -11,6 +11,11 @@ const models = [
   { cfg: "model/Review.cfg", tla: "model/Review.tla", deadlock: true },
   { cfg: "model/WebSocketHub.cfg", tla: "model/WebSocketHub.tla", deadlock: true },
   { cfg: "model/CanvasUndo.cfg", tla: "model/CanvasUndo.tla", deadlock: false },
+  { cfg: "model/PlaywrightEngine.cfg", tla: "model/PlaywrightEngine.tla", deadlock: true },
+  { cfg: "model/BoardInitialization.cfg", tla: "model/BoardInitialization.tla", deadlock: true },
+  { cfg: "model/SnapshotHistory.cfg", tla: "model/SnapshotHistory.tla", deadlock: false },
+  { cfg: "model/ExportVerification.cfg", tla: "model/ExportVerification.tla", deadlock: true },
+  { cfg: "model/InspectTool.cfg", tla: "model/InspectTool.tla", deadlock: true },
 ];
 const work = mkdtempSync(join(tmpdir(), "scope-tlc-"));
 try {

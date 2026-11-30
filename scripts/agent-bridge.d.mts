@@ -2,7 +2,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { EventEmitter } from "node:events";
 
 export function makeDispatchInstruction(exportId: string): string;
-export function createAgentBridge(options?: { rootDir?: string; boardsDir?: string | null }): {
+export function createAgentBridge(options?: {
+  rootDir?: string;
+  runtimeDir?: string;
+  snapshotsDir?: string;
+  boardsDir?: string | null;
+}): {
   middleware: (
     req: IncomingMessage,
     res: ServerResponse,

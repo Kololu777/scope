@@ -1,5 +1,6 @@
 import {
   capture,
+  createDoubleRightClickHandler,
   measure,
   pageLinks,
   pageView,
@@ -18,6 +19,12 @@ if (configured && parent !== window) {
       parent.postMessage({ channel: "scope:toggle" }, origin);
     }
   });
+  window.addEventListener(
+    "contextmenu",
+    createDoubleRightClickHandler(window, () =>
+      parent.postMessage({ channel: "scope:toggle" }, origin),
+    ),
+  );
   window.addEventListener(
     "pointerdown",
     () => parent.postMessage({ channel: "scope:active" }, origin),

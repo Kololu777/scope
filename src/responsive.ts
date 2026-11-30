@@ -1,4 +1,4 @@
-import type { Size } from "./model";
+import type { Mark, Size } from "./model";
 
 export type ResponsiveDevice = {
   id: string;
@@ -45,6 +45,29 @@ const defaultKey = "scope.responsive.default.v1";
 
 export function sameSize(a: Size | undefined, b: Size) {
   return !!a && a.width === b.width && a.height === b.height;
+}
+
+export function matchesDevice(mark: Mark, device: ResponsiveDevice, fallbackViewport: Size) {
+  return mark.deviceId
+    ? mark.deviceId === device.id
+    : sameSize(mark.viewport ?? fallbackViewport, device.size);
+}
+
+export function ownerDevice(
+  mark: Mark,
+  devices: ResponsiveDevice[],
+  fallbackViewport: Size,
+): ResponsiveDevice | undefined {
+  return devices.find((device) => matchesDevice(mark, device, fallbackViewport));
+}
+
+export function matchesOwnedDevice(
+  mark: Mark,
+  device: ResponsiveDevice,
+  devices: ResponsiveDevice[],
+  fallbackViewport: Size,
+): boolean {
+  return ownerDevice(mark, devices, fallbackViewport)?.id === device.id;
 }
 
 export function deviceCatalog(configured?: ResponsiveDevice[]): ResponsiveDevice[] {

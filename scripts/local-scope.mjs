@@ -40,6 +40,9 @@ async function publish() {
   await writeFile(next, id, { flag: "wx" });
   await rename(next, pointer);
   console.log("Scope review release: " + id);
+  console.log(
+    "Note: if server endpoints (scripts/*.mjs) changed, restart `npm start` on port 5173 so the review server picks up the new APIs.",
+  );
 }
 
 if (command === "publish") {

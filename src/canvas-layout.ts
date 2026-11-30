@@ -3,6 +3,14 @@ import type { Mark, Point, Size, Variant } from "./model";
 
 export type Camera = Point & { scale: number };
 export const cardWidth = 640;
+export function variantCardHeight(v: Variant, size: Size, header: number): number {
+  const aspectSize =
+    v.snapshot?.width && v.snapshot?.height
+      ? { width: v.snapshot.width, height: v.snapshot.height }
+      : size;
+  return header + ((cardWidth - 2) * aspectSize.height) / aspectSize.width;
+}
+
 export function canvasLayout(
   variants: Variant[],
   positions: Record<string, Point> | undefined,
@@ -11,12 +19,26 @@ export function canvasLayout(
   marks: Mark[],
 ) {
   const cardHeight = header + ((cardWidth - 2) * size.height) / size.width;
+  const heights = variants.map((v) => variantCardHeight(v, size, header));
+  const cardHeights = new Map<string, number>(variants.map((v, i) => [v.id, heights[i]]));
   const cols = size.height > size.width ? Math.min(4, Math.max(1, variants.length)) : 2;
+  const rowCount = Math.ceil(variants.length / cols);
+  const rowTops: number[] = [];
+  let cursorY = 0;
+  for (let r = 0; r < rowCount; r++) {
+    rowTops.push(cursorY);
+    let maxH = cardHeight;
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (idx < heights.length) maxH = Math.max(maxH, heights[idx]);
+    }
+    cursorY += maxH + 32;
+  }
   const locations = variants.map((v, i) => {
     const p = positions?.[v.id];
     return p && Number.isFinite(p.x) && Number.isFinite(p.y)
       ? p
-      : { x: (i % cols) * (cardWidth + 32), y: Math.floor(i / cols) * (cardHeight + 32) };
+      : { x: (i % cols) * (cardWidth + 32), y: rowTops[Math.floor(i / cols)] ?? 0 };
   });
   let left = Infinity,
     top = Infinity,
@@ -28,12 +50,20 @@ export function canvasLayout(
     right = Math.max(right, p.x);
     bottom = Math.max(bottom, p.y);
   }
-  for (const p of locations) {
+  locations.forEach((p, i) => {
     include(p);
-    include({ x: p.x + cardWidth, y: p.y + cardHeight });
-  }
+    include({ x: p.x + cardWidth, y: p.y + heights[i] });
+  });
   for (const m of marks) for (const p of markPoints(m)) include(p);
-  return { locations, cardHeight, left, top, width: right - left, height: bottom - top };
+  return {
+    locations,
+    cardHeight,
+    cardHeights,
+    left,
+    top,
+    width: right - left,
+    height: bottom - top,
+  };
 }
 
 export function canvasToOverlay(p: Point, camera: Camera, size: Size): Point {

@@ -74,7 +74,7 @@ test("existing Scope review opens the current gallery once and retains its old-p
   );
   await page.goto("/?review=scope");
   const target = page.frameLocator('iframe[title="A · Scope プレビュー"]');
-  await expect(target.locator(".gallery-grid .workspace-card")).toHaveCount(5);
+  await expect(target.locator(".gallery-grid .workspace-card")).toHaveCount(6);
   await expect(page.locator(".candidate-url").first()).toHaveText(baseURL + "/?workspaces");
   await expect(page.locator(".candidate-url").nth(1)).toHaveText(baseURL + "/counter/");
   await expect(page.locator(".note-card")).toContainText("以前の画面のメモ");

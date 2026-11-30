@@ -1,7 +1,22 @@
 import type { Measure, PageView, Point, Size } from "./model";
 
-export function toggleKeyPressed(event: KeyboardEvent, key: string) {
+export function isEditableEventTarget(event: Event): boolean {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+  for (const node of path) {
+    if (!(node instanceof Element)) continue;
+    const tag = node.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    if ((node as HTMLElement).isContentEditable) return true;
+    const ce = node.getAttribute("contenteditable");
+    if (ce !== null && ce.toLowerCase() !== "false") return true;
+  }
   const target = event.target as Element | null;
+  return !!target?.closest?.(
+    "input,textarea,select,[contenteditable]:not([contenteditable=false])",
+  );
+}
+
+export function toggleKeyPressed(event: KeyboardEvent, key: string) {
   return (
     key &&
     event.key.toLowerCase() === key &&
@@ -10,8 +25,31 @@ export function toggleKeyPressed(event: KeyboardEvent, key: string) {
     !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
-    !target?.closest?.("input,textarea,select,[contenteditable=true]")
+    !isEditableEventTarget(event)
   );
+}
+export function createDoubleRightClickHandler(win: Window, onTrigger: () => void) {
+  let last: { at: number; x: number; y: number } | null = null;
+  return (event: MouseEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.shiftKey ||
+      isEditableEventTarget(event) ||
+      win.getSelection()?.toString()
+    )
+      return;
+    event.preventDefault();
+    if (
+      last &&
+      event.timeStamp - last.at < 500 &&
+      Math.hypot(event.clientX - last.x, event.clientY - last.y) < 30
+    ) {
+      last = null;
+      onTrigger();
+    } else {
+      last = { at: event.timeStamp, x: event.clientX, y: event.clientY };
+    }
+  };
 }
 export function pageView(win: Window): PageView {
   return { scroll: { x: win.scrollX, y: win.scrollY }, href: win.location.href };
@@ -28,8 +66,11 @@ function selectorFor(el: Element): string {
   const path = [];
   for (let node: Element | null = el; node; node = node.parentElement) {
     if (node.id) {
-      path.unshift("#" + CSS.escape(node.id));
-      break;
+      const idSel = "#" + CSS.escape(node.id);
+      if (node.ownerDocument.querySelectorAll(idSel).length === 1) {
+        path.unshift(idSel);
+        break;
+      }
     }
     const tag = node.localName;
     const siblings = [...(node.parentElement?.children || [])].filter((s) => s.localName === tag);
@@ -47,12 +88,19 @@ function selectorFor(el: Element): string {
   }
   return path.join(" > ");
 }
+function isFixedPosition(win: Window, el: Element): boolean {
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    if (win.getComputedStyle(node).position === "fixed") return true;
+  }
+  return false;
+}
 export function measure(win: Window, p: Point): Measure | null {
   const el = win.document.elementFromPoint(p.x, p.y);
   if (!el) return null;
   const css = win.getComputedStyle(el),
     rect = el.getBoundingClientRect();
   const round = Math.round;
+  const fixed = isFixedPosition(win, el) || undefined;
   return {
     selector: selectorFor(el),
     tag: el.localName,
@@ -74,6 +122,7 @@ export function measure(win: Window, p: Point): Measure | null {
     font: css.fontSize + " / " + css.lineHeight,
     color: css.color,
     source: el.closest("[data-scope-source]")?.getAttribute("data-scope-source") || undefined,
+    fixed,
   };
 }
 export type PageLink = {

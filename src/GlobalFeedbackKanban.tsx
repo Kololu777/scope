@@ -45,15 +45,29 @@ function formatTime(iso?: string) {
   return ts ? dateFormat.format(ts) : "";
 }
 
+function noteLinkHref(item: GlobalNoteItem) {
+  try {
+    const u = new URL(item.workspace.href, location.href);
+    if (item.mark.variant) u.searchParams.set("candidate", item.mark.variant);
+    u.searchParams.set("mark", item.mark.id);
+    if (item.status === "done") u.searchParams.set("feedback", "done");
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return item.workspace.href;
+  }
+}
+
 export function GlobalFeedbackKanban({
   entries,
   backHref,
   reuseParent,
+  saveError,
   onMoveNote,
 }: {
   entries: GlobalBoardEntry[];
   backHref: string;
   reuseParent: boolean;
+  saveError?: string;
   onMoveNote: (boardKey: string, board: Board, markId: string, nextStatus: WorkStatus) => void;
 }) {
   const [wsFilter, setWsFilter] = useState<string>("all");
@@ -78,8 +92,8 @@ export function GlobalFeedbackKanban({
 
   const workspacesWithNotes = entries.filter((e) => e.board.marks.length > 0);
   const filtered = allItems.filter((item) => wsFilter === "all" || item.workspace.id === wsFilter);
-  const doneCount = allItems.filter((item) => item.status === "done").length;
-  const openCount = allItems.length - doneCount;
+  const doneCount = filtered.filter((item) => item.status === "done").length;
+  const openCount = filtered.length - doneCount;
 
   function dropOnColumn(status: WorkStatus, key: string) {
     const found = allItems.find((item) => item.key === key);
@@ -98,10 +112,17 @@ export function GlobalFeedbackKanban({
           <h1>全フィードバック</h1>
           <span className="counter">{filtered.length}</span>
           <span className="global-feedback-summary">
-            未完了 {openCount} · 完了 {doneCount}
+            {wsFilter === "all"
+              ? `未完了 ${openCount} · 完了 ${doneCount}`
+              : `表示中: 未完了 ${openCount} · 完了 ${doneCount}（全体 ${allItems.length}）`}
           </span>
         </div>
       </div>
+      {saveError && (
+        <p className="gallery-error" role="alert">
+          {saveError}
+        </p>
+      )}
 
       {workspacesWithNotes.length > 0 && (
         <div className="gk-filter-chips" role="group" aria-label="ワークスペースで絞り込み">
@@ -179,9 +200,9 @@ export function GlobalFeedbackKanban({
                           <a
                             className="gk-ws-badge global-ws-link"
                             style={{ ["--ink" as string]: item.color }}
-                            href={item.workspace.href}
+                            href={noteLinkHref(item)}
                             target={reuseParent ? "_parent" : undefined}
-                            title={item.workspace.name + " を開く"}
+                            title={item.workspace.name + " の該当注釈を開く"}
                           >
                             <i />
                             <span>{item.workspace.name}</span>
@@ -241,20 +262,60 @@ export function GlobalFeedbackKanban({
   );
 }
 
+const PENDING_PREFIX = "scope.pending.v1.";
+
+function appendPendingBoardOp(
+  boardKey: string,
+  opId: string,
+  op: { type: "moveKanban"; id: string; status: WorkStatus; beforeId: null },
+) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_PREFIX + boardKey) ?? "[]");
+    const list = Array.isArray(raw) ? raw : [];
+    list.push({ opId, op });
+    localStorage.setItem(PENDING_PREFIX + boardKey, JSON.stringify(list));
+  } catch {
+    /* Ignore storage quota errors. */
+  }
+}
+
+function clearPendingBoardOp(boardKey: string, opId: string) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_PREFIX + boardKey) ?? "[]");
+    if (!Array.isArray(raw)) return;
+    const next = raw.filter((item) => item?.opId !== opId);
+    if (next.length) localStorage.setItem(PENDING_PREFIX + boardKey, JSON.stringify(next));
+    else localStorage.removeItem(PENDING_PREFIX + boardKey);
+  } catch {
+    /* Ignore storage errors. */
+  }
+}
+
 export function persistMovedBoardNote(
   boardKey: string,
   board: Board,
   markId: string,
   nextStatus: WorkStatus,
+  onSyncResult?: (ok: boolean, error?: string) => void,
 ) {
   const next = moveKanbanCard(board, markId, nextStatus);
   if (next === board) return false;
+  const op = { type: "moveKanban" as const, id: markId, status: nextStatus, beforeId: null };
+  const opId = crypto.randomUUID();
   localStorage.setItem(boardKey, JSON.stringify({ ...next, updatedAt: new Date().toISOString() }));
-  void postBoardOpHttp(
-    boardKey,
-    { type: "moveKanban", id: markId, status: nextStatus, beforeId: null },
-    undefined,
-    board,
-  );
+  appendPendingBoardOp(boardKey, opId, op);
+  void postBoardOpHttp(boardKey, op, opId, board).then((res) => {
+    if (res.ok && !res.deferred) {
+      clearPendingBoardOp(boardKey, opId);
+      try {
+        localStorage.setItem(boardKey, JSON.stringify(res.board));
+      } catch {
+        /* Ignore storage errors. */
+      }
+      onSyncResult?.(true);
+    } else if (!res.ok) {
+      onSyncResult?.(false, res.error);
+    }
+  });
   return true;
 }

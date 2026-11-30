@@ -1,8 +1,9 @@
-// Local-only bridge connecting Scope boards, PTY TUI wrappers, and the MCP server.
+// Local-only bridge connecting Scope boards, PTY TUI wrappers, Playwright worker, and the MCP server.
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { createBoardStore } from "./board-store.mjs";
+import { createPlaywrightWorker } from "./pw-worker.mjs";
 import { attachWebSocketPath } from "./ws-server.mjs";
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -23,6 +24,21 @@ function isAllowedOrigin(req) {
   } catch {
     return false;
   }
+}
+
+function isAllowedBrowserGet(req) {
+  const fetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+  if (fetchSite === "cross-site") return false;
+  if (!isAllowedOrigin(req)) return false;
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      if (!isLoopbackHost(new URL(referer).hostname)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sendJson(res, status, data) {
@@ -69,7 +85,7 @@ function requestOrigin(req) {
 }
 
 export function makeDispatchInstruction(exportId) {
-  return `Scope MCP の get_export("${exportId}") を呼んでレビュー内容と画像を確認し、対応してください。終わったら report_feedback_status で exportId "${exportId}" の完了報告をしてください。`;
+  return `Scope MCP の get_export("${exportId}") を呼んでレビュー内容と画像を確認し、対応してください。修正後は verify_export("${exportId}") で Before/After 画像を自己確認し、問題なければ report_feedback_status で exportId "${exportId}" の完了報告をしてください。`;
 }
 
 function dedupeRepeatedPhrase(text) {
@@ -181,7 +197,61 @@ export function createAgentBridge(options = {}) {
   );
   const exportsDir = join(rootDir, "exports");
   const updatesFile = join(rootDir, "updates.json");
+  const runtimeDir = resolve(options.runtimeDir ?? dirname(rootDir));
   const boardStore = createBoardStore({ boardsDir: options.boardsDir });
+  const pwWorker = createPlaywrightWorker({
+    runtimeDir,
+    snapshotsDir: options.snapshotsDir,
+    onEvent: (type, payload) => {
+      for (const ws of wsClients) {
+        if (!ws.conn.send({ type, ...payload })) {
+          clearInterval(ws.timer);
+          wsClients.delete(ws);
+        }
+      }
+    },
+  });
+
+  async function collectReferencedSnapshotIds() {
+    const keep = new Set();
+    const dirs = new Set();
+    if (options.boardsDir) dirs.add(resolve(options.boardsDir));
+    dirs.add(join(runtimeDir, "boards", "dev"));
+    dirs.add(join(runtimeDir, "boards", "review"));
+    for (const dir of dirs) {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        const raw = await readFile(join(dir, entry.name), "utf8").catch(() => null);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          for (const id of parsed.snapshotHistory ?? []) keep.add(id);
+          const variants = parsed?.board?.variants;
+          if (Array.isArray(variants)) {
+            for (const v of variants) {
+              if (typeof v?.snapshot?.id === "string") keep.add(v.snapshot.id);
+            }
+          }
+        } catch {
+          /* Ignore unreadable board JSON. */
+        }
+      }
+    }
+    for (const id of boardStore.referencedSnapshots()) keep.add(id);
+    return keep;
+  }
+
+  async function pruneSnapshotsNow(extraKeep = []) {
+    const keep = await collectReferencedSnapshotIds();
+    for (const id of extraKeep) {
+      if (typeof id === "string" && id) keep.add(id);
+    }
+    return await pwWorker.pruneSnapshots(keep);
+  }
+
+  // Sweep stale unreferenced snapshots on startup in background.
+  void pruneSnapshotsNow().catch(() => {});
 
   /** @type {Map<string, any>} */
   const agents = new Map();
@@ -202,6 +272,12 @@ export function createAgentBridge(options = {}) {
   const linkCache = new Map();
 
   let updateQueue = Promise.resolve();
+  let lastExportSeq = 0;
+  function nextExportSeq() {
+    const now = Date.now();
+    lastExportSeq = now > lastExportSeq ? now : lastExportSeq + 1;
+    return lastExportSeq;
+  }
 
   function serializeAgent(a) {
     return {
@@ -260,6 +336,16 @@ export function createAgentBridge(options = {}) {
     for (const ws of wsClients) {
       if (ws.profileId !== profileId || ws.boardKey !== boardKey) continue;
       if (!ws.conn.send({ type: "board.sync", boardKey, rev, board, ackOpId })) {
+        clearInterval(ws.timer);
+        wsClients.delete(ws);
+      }
+    }
+  }
+
+  function broadcastVerified(boardKey, report) {
+    for (const ws of wsClients) {
+      if (ws.boardKey && boardKey && ws.boardKey !== boardKey) continue;
+      if (!ws.conn.send({ type: "export.verified", boardKey, report })) {
         clearInterval(ws.timer);
         wsClients.delete(ws);
       }
@@ -394,16 +480,27 @@ export function createAgentBridge(options = {}) {
         if (msg.type === "board.op") {
           const boardKey = typeof msg.boardKey === "string" ? msg.boardKey : session.boardKey;
           const opId = typeof msg.opId === "string" ? msg.opId : "";
+          const clientId = typeof msg.clientId === "string" ? msg.clientId : "";
+          const clientSeq = typeof msg.clientSeq === "number" ? msg.clientSeq : 0;
           if (!boardKey || !msg.op) return;
-          const result = await boardStore.applyOp(
-            session.profileId,
-            boardKey,
-            opId,
-            msg.op,
-            msg.seed,
-          );
-          if (result) {
-            broadcastBoardSync(session.profileId, boardKey, result.rev, result.board, opId);
+          try {
+            const result = await boardStore.applyOp(
+              session.profileId,
+              boardKey,
+              opId,
+              msg.op,
+              msg.seed,
+              { clientId, clientSeq },
+            );
+            if (result && !result.deferred) {
+              broadcastBoardSync(session.profileId, boardKey, result.rev, result.board, opId);
+            }
+          } catch (err) {
+            conn.send({
+              type: "board.error",
+              opId,
+              error: err instanceof Error ? err.message : "Board persistence failed",
+            });
           }
           return;
         }
@@ -489,9 +586,33 @@ export function createAgentBridge(options = {}) {
     if (typeof res.flushHeaders === "function") res.flushHeaders();
   }
 
+  async function sendSafeFile(res, baseDir, filePath, contentType) {
+    const resolvedBase = resolve(baseDir);
+    const resolvedTarget = resolve(filePath);
+    if (!resolvedTarget.startsWith(resolvedBase + sep)) {
+      sendJson(res, 403, { error: "Forbidden path" });
+      return;
+    }
+    const info = await stat(resolvedTarget).catch(() => null);
+    if (!info || !info.isFile()) {
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+    const data = await readFile(resolvedTarget);
+    res.statusCode = 200;
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "no-cache");
+    res.end(data);
+  }
+
   async function middleware(req, res, next) {
     const rawUrl = req.url ?? "/";
-    if (!rawUrl.startsWith("/api/agent") && !rawUrl.startsWith("/api/board")) return next();
+    if (
+      !rawUrl.startsWith("/api/agent") &&
+      !rawUrl.startsWith("/api/board") &&
+      !rawUrl.startsWith("/api/pw")
+    )
+      return next();
     const url = new URL(rawUrl, "http://127.0.0.1");
     const path = url.pathname;
     const method = req.method ?? "GET";
@@ -502,6 +623,169 @@ export function createAgentBridge(options = {}) {
     }
 
     try {
+      if (method === "GET" && path === "/api/pw/status") {
+        sendJson(res, 200, pwWorker.status());
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/capture") {
+        const body = await readJsonBody(req);
+        if (typeof body.url !== "string" || !body.url.trim()) {
+          sendJson(res, 400, { error: "url is required" });
+          return;
+        }
+        const captured = await pwWorker.capture({
+          url: body.url.trim(),
+          viewport: body.viewport,
+          scroll: body.scroll,
+          fullPage: body.fullPage === true,
+          colorScheme: body.colorScheme,
+          waitMs: body.waitMs,
+          steps: body.steps,
+        });
+        sendJson(res, 200, captured);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/snapshot") {
+        const body = await readJsonBody(req);
+        if (typeof body.url !== "string" || !body.url.trim()) {
+          sendJson(res, 400, { error: "url is required" });
+          return;
+        }
+        const snap = await pwWorker.snapshot({
+          url: body.url.trim(),
+          viewport: body.viewport,
+          scroll: body.scroll,
+          colorScheme: body.colorScheme,
+          waitMs: body.waitMs,
+          steps: body.steps,
+        });
+        void pruneSnapshotsNow([snap.meta?.id]).catch(() => {});
+        sendJson(res, 200, snap);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/snapshots/prune") {
+        const body = await readJsonBody(req);
+        const keep = Array.isArray(body.keepIds) ? body.keepIds : [];
+        const result = await pruneSnapshotsNow(keep);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === "DELETE" && path.startsWith("/api/pw/snapshots/")) {
+        const snapId = decodeURIComponent(path.slice("/api/pw/snapshots/".length));
+        if (!VALID_ID.test(snapId)) {
+          sendJson(res, 400, { error: "Invalid snapshot id" });
+          return;
+        }
+        if ((await collectReferencedSnapshotIds()).has(snapId)) {
+          sendJson(res, 409, { error: "ボードまたは取り消し履歴で使用中の静止画です。" });
+          return;
+        }
+        const deleted = await pwWorker.deleteSnapshot(snapId);
+        sendJson(res, 200, { ok: deleted, id: snapId });
+        return;
+      }
+
+      if (method === "GET" && path.startsWith("/api/pw/snapshots/")) {
+        const parts = path.slice("/api/pw/snapshots/".length).split("/");
+        if (parts.length !== 2 || !VALID_ID.test(parts[0])) {
+          sendJson(res, 400, { error: "Invalid snapshot path" });
+          return;
+        }
+        const [snapId, fileName] = parts;
+        const mime =
+          fileName === "image.png"
+            ? "image/png"
+            : fileName === "dom-map.json" ||
+                fileName === "diagnostics.json" ||
+                fileName === "meta.json"
+              ? "application/json; charset=utf-8"
+              : null;
+        if (!mime) {
+          sendJson(res, 404, { error: "Not found" });
+          return;
+        }
+        await sendSafeFile(
+          res,
+          pwWorker.snapshotsDir,
+          join(pwWorker.snapshotsDir, snapId, fileName),
+          mime,
+        );
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/matrix") {
+        const body = await readJsonBody(req);
+        if (typeof body.url !== "string" || !body.url.trim()) {
+          sendJson(res, 400, { error: "url is required" });
+          return;
+        }
+        const result = await pwWorker.matrix({
+          url: body.url.trim(),
+          profiles: body.profiles,
+          waitMs: body.waitMs,
+        });
+        void pruneSnapshotsNow(result.items.map((it) => it.snapshot?.id)).catch(() => {});
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/crawl") {
+        const body = await readJsonBody(req);
+        if (typeof body.url !== "string" || !body.url.trim()) {
+          sendJson(res, 400, { error: "url is required" });
+          return;
+        }
+        const result = await pwWorker.crawl({
+          url: body.url.trim(),
+          maxPages: body.maxPages,
+          maxDepth: body.maxDepth,
+          viewport: body.viewport,
+          captureSnapshots: body.captureSnapshots !== false,
+          steps: body.steps,
+          waitMs: body.waitMs,
+        });
+        void pruneSnapshotsNow(result.pages.map((p) => p.snapshot?.id)).catch(() => {});
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/auth") {
+        const body = await readJsonBody(req);
+        if (
+          typeof body.url !== "string" ||
+          !body.storageState ||
+          typeof body.storageState !== "object"
+        ) {
+          sendJson(res, 400, { error: "url and storageState are required" });
+          return;
+        }
+        const saved = await pwWorker.saveAuthState(body.url.trim(), body.storageState);
+        sendJson(res, 200, saved);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/pw/verify") {
+        const body = await readJsonBody(req);
+        const exportId = typeof body.exportId === "string" ? body.exportId.trim() : "";
+        const meta = exportId ? await readExportMeta(exportId) : null;
+        if (!meta) {
+          sendJson(res, 404, { error: "Export not found" });
+          return;
+        }
+        const report = await pwWorker.verify({
+          exportDir: join(exportsDir, exportId),
+          meta,
+          markIds: Array.isArray(body.markIds) ? body.markIds : undefined,
+          waitMs: body.waitMs,
+        });
+        broadcastVerified(meta.boardKey || "", report);
+        sendJson(res, 200, { ok: true, report });
+        return;
+      }
       if (method === "POST" && path === "/api/board/op") {
         const body = await readJsonBody(req);
         const profileId =
@@ -510,17 +794,37 @@ export function createAgentBridge(options = {}) {
             : "default";
         const boardKey = typeof body.boardKey === "string" ? body.boardKey : "";
         const opId = typeof body.opId === "string" ? body.opId : "";
+        const clientId = typeof body.clientId === "string" ? body.clientId : "";
+        const clientSeq = typeof body.clientSeq === "number" ? body.clientSeq : 0;
         if (!boardKey || !body.op) {
           sendJson(res, 400, { error: "boardKey and op are required" });
           return;
         }
-        const result = await boardStore.applyOp(profileId, boardKey, opId, body.op, body.seed);
+        let result;
+        try {
+          result = await boardStore.applyOp(profileId, boardKey, opId, body.op, body.seed, {
+            clientId,
+            clientSeq,
+          });
+        } catch (err) {
+          sendJson(res, 500, {
+            error: err instanceof Error ? err.message : "Board persistence failed",
+          });
+          return;
+        }
         if (!result) {
           sendJson(res, 404, { error: "Board not initialized" });
           return;
         }
-        broadcastBoardSync(profileId, boardKey, result.rev, result.board, opId);
-        sendJson(res, 200, { ok: true, rev: result.rev, board: result.board });
+        if (!result.deferred) {
+          broadcastBoardSync(profileId, boardKey, result.rev, result.board, opId);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          rev: result.rev,
+          board: result.board,
+          deferred: !!result.deferred,
+        });
         return;
       }
 
@@ -530,7 +834,12 @@ export function createAgentBridge(options = {}) {
       }
 
       if (method === "GET" && path === "/api/agent/links") {
+        if (!isAllowedBrowserGet(req)) {
+          sendJson(res, 403, { error: "Forbidden cross-site request" });
+          return;
+        }
         const rawTarget = url.searchParams.get("url") ?? "";
+        const engine = url.searchParams.get("engine") ?? "auto";
         let target;
         try {
           target = new URL(rawTarget);
@@ -542,10 +851,24 @@ export function createAgentBridge(options = {}) {
           sendJson(res, 400, { error: "Only http(s) URLs are supported" });
           return;
         }
-        const cacheKey = target.origin + target.pathname + target.search;
+        const cacheKey = `${engine}::${target.origin}${target.pathname}${target.search}`;
         const cached = linkCache.get(cacheKey);
         if (cached && Date.now() - cached.at < 60_000) {
           sendJson(res, 200, { url: cached.url, links: cached.links });
+          return;
+        }
+        if (engine === "playwright") {
+          const crawled = await pwWorker.crawl({
+            url: target.origin + target.pathname + target.search,
+            maxPages: 1,
+            maxDepth: 0,
+            captureSnapshots: false,
+          });
+          const first = crawled.pages[0];
+          const finalUrl = first?.url || target.href;
+          const links = first?.links || [];
+          linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
+          sendJson(res, 200, { url: finalUrl, links, engine: "playwright" });
           return;
         }
         const response = await fetch(target.origin + target.pathname + target.search, {
@@ -567,7 +890,20 @@ export function createAgentBridge(options = {}) {
         }
         const html = await response.text();
         const finalUrl = response.url || target.href;
-        const links = extractSameOriginLinks(html, finalUrl);
+        let links = extractSameOriginLinks(html, finalUrl);
+        if (!links.length && url.searchParams.get("fallback") === "pw") {
+          try {
+            const crawled = await pwWorker.crawl({
+              url: finalUrl,
+              maxPages: 1,
+              maxDepth: 0,
+              captureSnapshots: false,
+            });
+            links = crawled.pages[0]?.links || [];
+          } catch {
+            /* Keep empty links if Playwright is unavailable. */
+          }
+        }
         linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
         sendJson(res, 200, { url: finalUrl, links });
         return;
@@ -686,7 +1022,49 @@ export function createAgentBridge(options = {}) {
       }
 
       if (method === "GET" && path.startsWith("/api/agent/exports/")) {
-        const id = decodeURIComponent(path.slice("/api/agent/exports/".length));
+        const rest = path.slice("/api/agent/exports/".length);
+        const afterMatch = /^([^/]+)\/after\/(\d+)\/([^/]+)$/.exec(rest);
+        if (afterMatch) {
+          const [, rawId, rev, rawFile] = afterMatch;
+          const id = decodeURIComponent(rawId);
+          const fileName = decodeURIComponent(rawFile);
+          if (!VALID_ID.test(id)) {
+            sendJson(res, 400, { error: "Invalid export id" });
+            return;
+          }
+          const mime = fileName.endsWith(".png")
+            ? "image/png"
+            : fileName.endsWith(".json")
+              ? "application/json; charset=utf-8"
+              : null;
+          if (!mime) {
+            sendJson(res, 404, { error: "Not found" });
+            return;
+          }
+          const targetDir = join(exportsDir, id, "verifications", `rev-${rev}`);
+          await sendSafeFile(res, targetDir, join(targetDir, fileName), mime);
+          return;
+        }
+        const beforeCropMatch = /^([^/]+)\/before-crop\/([^/]+)$/.exec(rest);
+        if (beforeCropMatch) {
+          const id = decodeURIComponent(beforeCropMatch[1]);
+          const markId = decodeURIComponent(beforeCropMatch[2]);
+          const meta = await readExportMeta(id);
+          const surface = url.searchParams.get("surface");
+          const crop = meta?.crops?.find(
+            (c) =>
+              c.markId === markId && (!surface || c.surfaceId == null || c.surfaceId === surface),
+          );
+          const targetPath =
+            url.searchParams.get("clean") === "1" && crop?.cleanPath ? crop.cleanPath : crop?.path;
+          if (!targetPath) {
+            sendJson(res, 404, { error: "Crop not found" });
+            return;
+          }
+          await sendSafeFile(res, join(exportsDir, id, "crops"), targetPath, "image/png");
+          return;
+        }
+        const id = decodeURIComponent(rest);
         const meta = await readExportMeta(id);
         if (!meta) {
           sendJson(res, 404, { error: "Export not found" });
@@ -764,12 +1142,24 @@ export function createAgentBridge(options = {}) {
             if (!item || typeof item.markId !== "string" || typeof item.data !== "string") continue;
             const safeMark =
               item.markId.replace(/[^a-z0-9_-]/gi, "-").slice(0, 64) || `mark-${idx}`;
-            const file = join(cropsDir, `${safeMark}.png`);
+            const file = join(cropsDir, `${idx}-${safeMark}.png`);
             await writeFile(
               file,
               Buffer.from(item.data.replace(/^data:image\/[a-z+.-]+;base64,/i, ""), "base64"),
             );
+            let cleanPath = null;
+            if (typeof item.cleanData === "string" && item.cleanData) {
+              cleanPath = join(cropsDir, `clean-${idx}-${safeMark}.png`);
+              await writeFile(
+                cleanPath,
+                Buffer.from(
+                  item.cleanData.replace(/^data:image\/[a-z+.-]+;base64,/i, ""),
+                  "base64",
+                ),
+              );
+            }
             savedCrops.push({
+              surfaceId: typeof item.surfaceId === "string" ? item.surfaceId : undefined,
               markId: item.markId,
               markNum: typeof item.markNum === "number" ? item.markNum : null,
               label: typeof item.label === "string" ? item.label : "",
@@ -777,6 +1167,7 @@ export function createAgentBridge(options = {}) {
               width: typeof item.width === "number" ? item.width : null,
               height: typeof item.height === "number" ? item.height : null,
               path: file,
+              cleanPath,
             });
           }
         }
@@ -791,8 +1182,18 @@ export function createAgentBridge(options = {}) {
               }))
           : [];
 
+        const recipes = Array.isArray(body.recipes)
+          ? body.recipes.filter((r) => r && typeof r.url === "string")
+          : [];
+        const markDetails = Array.isArray(body.markDetails)
+          ? body.markDetails.filter((m) => m && typeof m.id === "string")
+          : [];
+        const diagnostics = Array.isArray(body.diagnostics) ? body.diagnostics : [];
+
+        const exportSeq = nextExportSeq();
         const meta = {
           id,
+          exportSeq,
           createdAt: new Date().toISOString(),
           origin: requestOrigin(req),
           boardKey: typeof body.boardKey === "string" ? body.boardKey : "",
@@ -801,6 +1202,9 @@ export function createAgentBridge(options = {}) {
           preferred: typeof body.preferred === "string" ? body.preferred : null,
           markIds: marks.map((m) => m.id),
           marks,
+          markDetails,
+          recipes,
+          diagnostics,
           agentId: targetAgent ? targetAgent.id : null,
           agentName: targetAgent ? targetAgent.name : null,
           hasImage,
@@ -808,6 +1212,8 @@ export function createAgentBridge(options = {}) {
           imagePath,
           images: savedImages,
           crops: savedCrops,
+          latestVerificationRev: 0,
+          latestVerification: null,
         };
         await writeFile(join(dir, "meta.json"), JSON.stringify(meta, null, 2), "utf8");
 
@@ -839,6 +1245,7 @@ export function createAgentBridge(options = {}) {
 
         sendJson(res, 200, {
           id,
+          exportSeq,
           dispatched,
           agent: targetAgent ? serializeAgent(targetAgent) : null,
           instruction,
@@ -886,6 +1293,26 @@ export function createAgentBridge(options = {}) {
         };
         await recordUpdate(update);
         broadcastStatus(update);
+
+        if (status === "done" && exportId && meta?.recipes?.length && body.autoVerify !== false) {
+          if (body.reuseVerification === true && meta.latestVerification) {
+            broadcastVerified(boardKey, meta.latestVerification);
+          } else {
+            // Always capture a fresh After screenshot on completion so later edits are never masked by stale verification.
+            void pwWorker
+              .verify({
+                exportDir: join(exportsDir, exportId),
+                meta,
+                markIds,
+              })
+              .then((report) => {
+                broadcastVerified(boardKey, report);
+              })
+              .catch(() => {
+                /* Auto-verify is best-effort when Playwright is unavailable. */
+              });
+          }
+        }
 
         if (exportId) {
           let changed = false;

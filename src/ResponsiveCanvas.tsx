@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { PointerEvent, ReactNode } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
 import type { Point } from "./model";
@@ -44,12 +45,14 @@ function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
 export function ResponsiveCanvas({
   devices,
   hand,
+  navHost,
   onToggleHand,
   onBackground,
   children,
 }: {
   devices: ResponsiveDevice[];
   hand: boolean;
+  navHost?: HTMLElement | null;
   onToggleHand: () => void;
   onBackground: () => void;
   children: (device: ResponsiveDevice) => ReactNode;
@@ -113,7 +116,7 @@ export function ResponsiveCanvas({
 
   function startPan(e: PointerEvent<HTMLDivElement>) {
     const target = e.target as Element;
-    if (target.closest(".canvas-navigation")) return;
+    if (target.closest(".canvas-navigation,.popup-menu")) return;
     const tile = target.closest("[data-responsive-device]");
     if (!tile && e.button === 0) onBackground();
     if (!e.isPrimary || drag.current || (e.button !== 0 && e.button !== 1)) return;
@@ -173,42 +176,48 @@ export function ResponsiveCanvas({
           </div>
         ))}
       </div>
-      <div className="canvas-navigation" role="group" aria-label="キャンバス操作">
-        <button
-          className="icon tiny"
-          title="手のひらで移動"
-          aria-label="手のひらで移動"
-          aria-pressed={hand}
-          onClick={onToggleHand}
-        >
-          <Hand />
-        </button>
-        <button
-          className="icon tiny"
-          aria-label="縮小"
-          title="縮小"
-          onClick={() => zoom(1 / 1.25, center)}
-        >
-          <Minus />
-        </button>
-        <output aria-label="ズーム倍率">{Math.round(camera.scale * 100)}%</output>
-        <button
-          className="icon tiny"
-          aria-label="拡大"
-          title="拡大"
-          onClick={() => zoom(1.25, center)}
-        >
-          <Plus />
-        </button>
-        <button
-          className="fit-canvas"
-          title="すべての端末を画面に収める"
-          onClick={() => setManual(null)}
-        >
-          <Scan size={14} />
-          全体表示
-        </button>
-      </div>
+      {(() => {
+        const nav = (
+          <div className="canvas-navigation" role="group" aria-label="キャンバス操作">
+            <button
+              className="icon tiny"
+              title="手のひらで移動"
+              aria-label="手のひらで移動"
+              aria-pressed={hand}
+              onClick={onToggleHand}
+            >
+              <Hand />
+            </button>
+            <button
+              className="icon tiny"
+              aria-label="縮小"
+              title="縮小"
+              onClick={() => zoom(1 / 1.25, center)}
+            >
+              <Minus />
+            </button>
+            <output aria-label="ズーム倍率">{Math.round(camera.scale * 100)}%</output>
+            <button
+              className="icon tiny"
+              aria-label="拡大"
+              title="拡大"
+              onClick={() => zoom(1.25, center)}
+            >
+              <Plus />
+            </button>
+            <button
+              className="fit-canvas"
+              aria-label="全体表示"
+              title="すべての端末を画面に収める"
+              onClick={() => setManual(null)}
+            >
+              <Scan size={14} />
+              <span className="fit-label">全体表示</span>
+            </button>
+          </div>
+        );
+        return navHost ? createPortal(nav, navHost) : nav;
+      })()}
     </div>
   );
 }

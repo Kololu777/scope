@@ -1,6 +1,7 @@
+import { verificationDiffLabel } from "../scripts/verification.mjs";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { GripVertical } from "lucide-react";
+import { FileCode2, GripVertical, RefreshCw, SplitSquareHorizontal } from "lucide-react";
 import { Dialog } from "./Dialog";
 import {
   boardMarkLabel,
@@ -67,22 +68,54 @@ function CardContents({ mark, board }: { mark: Mark; board: Board }) {
           {mark.resolution.body}
         </p>
       )}
+      {mark.verification && (
+        <div className="kanban-verify-preview">
+          <span className="verify-badge">
+            Before/After rev #{mark.verification.rev} · {verificationDiffLabel(mark.verification)}
+          </span>
+          <div className="kanban-verify-thumbs">
+            {mark.verification.beforeCropUrl && (
+              <img src={mark.verification.beforeCropUrl} alt="Before" />
+            )}
+            {mark.verification.afterCropUrl && (
+              <img src={mark.verification.afterCropUrl} alt="After" />
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }
 type Props = {
   board: Board;
+  verifyingId?: string | null;
+  initialCompareMarkId?: string | null;
   onClose: () => void;
   onMove: (mark: Mark, status: WorkStatus, before?: string | null) => void;
   onResolution: (m: Mark) => void;
+  onVerify?: (m: Mark) => void;
+  onExportTest?: (m: Mark) => void;
 };
-export function Kanban({ board, onClose, onMove, onResolution }: Props) {
+export function Kanban({
+  board,
+  verifyingId,
+  initialCompareMarkId = null,
+  onClose,
+  onMove,
+  onResolution,
+  onVerify,
+  onExportTest,
+}: Props) {
   const root = useRef<HTMLDivElement>(null),
     ghost = useRef<HTMLDivElement>(null),
     session = useRef<Drag | null>(null);
   const [moving, setMoving] = useState<Mark | null>(null),
     [over, setOver] = useState<Destination | null>(null);
   const [last, setLast] = useState<{ id: string; status: WorkStatus } | null>(null);
+  const [compareMarkId, setCompareMarkId] = useState<string | null>(initialCompareMarkId);
+  const compareMark = compareMarkId
+    ? (board.marks.find((m) => m.id === compareMarkId) ?? null)
+    : null;
   const moved = board.marks.find((m) => m.id === last?.id);
   const shown = orderedFeedback(board);
 
@@ -187,7 +220,10 @@ export function Kanban({ board, onClose, onMove, onResolution }: Props) {
     if (!g || g.pointer !== e.pointerId) return;
     const next = g.active ? destination(e.currentTarget, e.clientX, e.clientY, g.mark.id) : null;
     end();
-    if (next) commit(g.mark, next.status, next.before);
+    if (next) {
+      const latest = board.marks.find((m) => m.id === g.mark.id) ?? g.mark;
+      commit(latest, next.status, next.before);
+    }
   }
   return (
     <Dialog wide title="フィードバックのカンバン" onClose={onClose}>
@@ -202,7 +238,9 @@ export function Kanban({ board, onClose, onMove, onResolution }: Props) {
         onPointerDown={start}
         onPointerMove={move}
         onPointerUp={drop}
-        onPointerCancel={end}
+        onPointerCancel={(e) => {
+          if (e.pointerId === session.current?.pointer) end();
+        }}
         onLostPointerCapture={(e) => {
           if (e.pointerId === session.current?.pointer) end();
         }}
@@ -245,6 +283,41 @@ export function Kanban({ board, onClose, onMove, onResolution }: Props) {
                           </option>
                         ))}
                       </select>
+                      {m.verification && (
+                        <button
+                          type="button"
+                          title="Before / After / 差分ハイライトを比較"
+                          onClick={() => setCompareMarkId(m.id)}
+                        >
+                          <SplitSquareHorizontal size={12} />
+                          比較
+                        </button>
+                      )}
+                      {onVerify && (m.verification || m.lastExportId) && (
+                        <button
+                          type="button"
+                          disabled={verifyingId === m.id}
+                          title="修正後の画面を再撮影して Before/After 差分を検証"
+                          onClick={() => onVerify(m)}
+                        >
+                          <RefreshCw size={12} />
+                          {verifyingId === m.id
+                            ? "検証中…"
+                            : m.verification
+                              ? "再検証"
+                              : "After を検証"}
+                        </button>
+                      )}
+                      {onExportTest && (
+                        <button
+                          type="button"
+                          title="Playwright 回帰テスト (.spec.ts) をダウンロード"
+                          onClick={() => onExportTest(m)}
+                        >
+                          <FileCode2 size={12} />
+                          .spec.ts
+                        </button>
+                      )}
                       {status === "done" && (
                         <button onClick={() => onResolution(m)}>対応内容を編集</button>
                       )}
@@ -283,6 +356,73 @@ export function Kanban({ board, onClose, onMove, onResolution }: Props) {
           </>
         )}
       </div>
+      {compareMark?.verification && (
+        <Dialog
+          wide
+          title={`Before / After 検証 — #${compareMark.num} (rev #${compareMark.verification.rev} · ${verificationDiffLabel(compareMark.verification)})`}
+          onClose={() => setCompareMarkId(null)}
+        >
+          <div className="verify-compare-grid">
+            {compareMark.verification.beforeCropUrl && (
+              <figure>
+                <figcaption>Before（指摘時）</figcaption>
+                <img src={compareMark.verification.beforeCropUrl} alt="Before crop" />
+              </figure>
+            )}
+            {compareMark.verification.afterCropUrl && (
+              <figure>
+                <figcaption>After（修正後 rev #{compareMark.verification.rev}）</figcaption>
+                <img src={compareMark.verification.afterCropUrl} alt="After crop" />
+              </figure>
+            )}
+            {compareMark.verification.diffUrl && (
+              <figure>
+                <figcaption>差分ハイライト（{compareMark.verification.diffRatio}%）</figcaption>
+                <img src={compareMark.verification.diffUrl} alt="Diff highlight" />
+              </figure>
+            )}
+          </div>
+          <div className="dialog-actions">
+            {onVerify && (
+              <button
+                type="button"
+                className="btn"
+                disabled={verifyingId === compareMark.id}
+                onClick={() => onVerify(compareMark)}
+              >
+                <RefreshCw size={14} />
+                {verifyingId === compareMark.id ? "再撮影中…" : "After を再撮影"}
+              </button>
+            )}
+            {onExportTest && (
+              <button type="button" className="btn" onClick={() => onExportTest(compareMark)}>
+                <FileCode2 size={14} />
+                回帰テスト (.spec.ts) を書き出す
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                commit(compareMark, "doing");
+                setCompareMarkId(null);
+              }}
+            >
+              対応中へ戻す（要再修正）
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                commit(compareMark, "done");
+                setCompareMarkId(null);
+              }}
+            >
+              確認OK（完了）
+            </button>
+          </div>
+        </Dialog>
+      )}
     </Dialog>
   );
 }

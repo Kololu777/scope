@@ -15,6 +15,25 @@ export type WorkStatus = keyof typeof statusLabels;
 export function statusOf(mark: Mark): WorkStatus {
   return mark.status ?? (mark.resolution ? "done" : "todo");
 }
+export function markContentFingerprint(mark: Mark): string {
+  return JSON.stringify([
+    mark.body,
+    mark.color,
+    mark.start,
+    mark.end,
+    mark.extra ?? [],
+    mark.target?.selector ?? null,
+  ]);
+}
+export function renumberBodyMarkRefs(body: string, oldNum: number, newNum: number): string {
+  if (!body || oldNum === newNum) return body;
+  const re = new RegExp(`(^|[^\\d#])(#?)${oldNum}(-\\d+)?(?=[^\\d-]|$)`, "g");
+  return body.replace(re, (_m, lead: string, hash: string, suffix?: string) => {
+    // Only rewrite explicit `#N` or `N-k` part references so plain numbers in prose stay intact.
+    if (!hash && !suffix) return `${lead}${oldNum}`;
+    return `${lead}${hash}${newNum}${suffix ?? ""}`;
+  });
+}
 export const feedbackViews = {
   open: "未完了のみ",
   todo: "未出力のみ",
@@ -26,9 +45,76 @@ export function inFeedbackView(mark: Mark, view: FeedbackView) {
   return view === "all" || (view === "open" ? statusOf(mark) !== "done" : statusOf(mark) === view);
 }
 export type Action = Tool | "toggle" | "inspect";
+export type InspectProbeState = "loading" | "checking" | "ready" | "unavailable";
+export type InspectSource = "same-origin" | "bridge" | "snapshot" | null;
+export type InspectCapability = {
+  state: InspectProbeState;
+  source: InspectSource;
+};
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
-export type Variant = { id: string; name: string; url: string };
+export type DiagnosticSeverity = "error" | "warning" | "info";
+export type DiagnosticItem = {
+  severity: DiagnosticSeverity;
+  kind: "console" | "network" | "a11y" | string;
+  message: string;
+  selector: string | null;
+  url?: string;
+  status?: number;
+  rect?: Size & Point;
+  deviceId?: string;
+  viewport?: Size;
+  view?: PageView;
+  variantId?: string;
+  variantLabels?: string[];
+};
+export function diagnosticKey(d: DiagnosticItem): string {
+  const rect = d.rect ? `${d.rect.x},${d.rect.y},${d.rect.width},${d.rect.height}` : "";
+  return `${d.deviceId ?? ""}\0${d.kind}\0${d.selector ?? ""}\0${d.message}\0${rect}`;
+}
+export type ReplayStep =
+  | { action: "click"; selector: string }
+  | { action: "fill"; selector: string; value: string }
+  | { action: "wait"; ms: number }
+  | { action: "scroll"; x: number; y: number };
+export type SnapshotMeta = {
+  id: string;
+  url: string;
+  startUrl?: string;
+  title?: string;
+  width: number;
+  height: number;
+  colorScheme?: "light" | "dark";
+  scroll?: Point;
+  steps?: ReplayStep[];
+  capturedAt: string;
+  imageUrl: string;
+  domMapUrl: string;
+  diagnosticsUrl: string;
+  diagnosticsCount?: number;
+  errorCount?: number;
+};
+export type MarkVerification = {
+  exportId: string;
+  rev: number;
+  verifiedAt: string;
+  label?: string;
+  diffRatio: number | null;
+  changedPixels?: number;
+  cleanComparison?: boolean;
+  stepErrors?: string[];
+  beforeCropUrl: string | null;
+  afterCropUrl: string | null;
+  diffUrl: string | null;
+  diagnostics?: DiagnosticItem[];
+};
+export type Variant = {
+  id: string;
+  name: string;
+  url: string;
+  snapshot?: SnapshotMeta;
+  colorScheme?: "light" | "dark";
+};
 export type PageView = { scroll: Point; href: string };
 export type Measure = {
   selector: string;
@@ -42,13 +128,117 @@ export type Measure = {
   font: string;
   color: string;
   source?: string;
+  fixed?: boolean;
 };
 export const shapeKinds = ["rectangle", "ellipse", "arrow"] as const;
 export type ShapeKind = (typeof shapeKinds)[number];
 /** One figure of an annotation. Extra figures share the mark's coordinate space. */
-export type Shape = { kind: ShapeKind; start: Point; end: Point };
+export type Shape = {
+  id?: string;
+  kind: ShapeKind;
+  start: Point;
+  end: Point;
+  /** Optional linked connector endpoints (part 0 = main shape, part i+1 = extra[i]). */
+  fromPart?: number;
+  toPart?: number;
+};
+export function isConnectorShape(shape: Shape): boolean {
+  return shape.kind === "arrow" && shape.fromPart !== undefined && shape.toPart !== undefined;
+}
+/** Ray from box center toward `target`, intersecting the rectangle or ellipse boundary. */
+export function rayBoxEdge(box: { start: Point; end: Point; kind?: string }, target: Point): Point {
+  const minX = Math.min(box.start.x, box.end.x);
+  const maxX = Math.max(box.start.x, box.end.x);
+  const minY = Math.min(box.start.y, box.end.y);
+  const maxY = Math.max(box.start.y, box.end.y);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const dx = target.x - cx;
+  const dy = target.y - cy;
+  const hw = Math.max(1e-6, (maxX - minX) / 2);
+  const hh = Math.max(1e-6, (maxY - minY) / 2);
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return { x: maxX, y: cy };
+  const scale =
+    box.kind === "ellipse"
+      ? 1 / Math.hypot(dx / hw, dy / hh)
+      : 1 / Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh);
+  return { x: cx + dx * scale, y: cy + dy * scale };
+}
+export function connectorEndpoints(
+  a: { start: Point; end: Point; kind?: string },
+  b: { start: Point; end: Point; kind?: string },
+): { start: Point; end: Point } {
+  const bcx = (b.start.x + b.end.x) / 2;
+  const bcy = (b.start.y + b.end.y) / 2;
+  const start = rayBoxEdge(a, { x: bcx, y: bcy });
+  const end = rayBoxEdge(b, start);
+  return { start, end };
+}
+function partSpan(
+  mark: { start: Point; end: Point; kind?: string; extra?: Shape[] },
+  part: number,
+): { start: Point; end: Point; kind?: string } | undefined {
+  return part === 0 ? mark : mark.extra?.[part - 1];
+}
+/** Recomputes start/end of every linked connector arrow so connectors follow moved/resized boxes. */
+export function syncMarkConnectors<
+  T extends { start: Point; end: Point; kind?: string; extra?: Shape[] },
+>(mark: T): T {
+  if (!mark.extra?.some(isConnectorShape)) return mark;
+  return {
+    ...mark,
+    extra: mark.extra.map((s) => {
+      if (!isConnectorShape(s)) return s;
+      const from = partSpan(mark, s.fromPart!);
+      const to = partSpan(mark, s.toPart!);
+      if (!from || !to) return s;
+      const { start, end } = connectorEndpoints(from, to);
+      return { ...s, start, end };
+    }),
+  };
+}
+/** Display label for part `partIndex` (0 = main, i+1 = extra[i]), skipping auto-linked connector arrows. */
+export function displayPartLabel(
+  mark: { num: number; extra?: Shape[] },
+  partIndex: number,
+): string {
+  if (partIndex === 0) return String(mark.num);
+  let visibleIdx = 0;
+  for (let i = 0; i < (mark.extra?.length ?? 0); i++) {
+    if (!isConnectorShape(mark.extra![i])) visibleIdx++;
+    if (i + 1 === partIndex) return partLabel(mark.num, visibleIdx);
+  }
+  return partLabel(mark.num, partIndex);
+}
+/** Removes extra[extraIndex], drops connectors attached to it, and remaps remaining connector indices. */
+export function removeMarkShape(mark: Mark, extraIndex: number): Shape[] | undefined {
+  const extra = mark.extra;
+  if (!extra || extraIndex < 0 || extraIndex >= extra.length) return extra;
+  const removedPart = extraIndex + 1;
+  const kept: { shape: Shape; oldPart: number }[] = [];
+  extra.forEach((shape, i) => {
+    const part = i + 1;
+    if (part === removedPart) return;
+    if (isConnectorShape(shape) && (shape.fromPart === removedPart || shape.toPart === removedPart))
+      return;
+    kept.push({ shape, oldPart: part });
+  });
+  const partMap = new Map<number, number>([[0, 0]]);
+  kept.forEach((item, newIdx) => partMap.set(item.oldPart, newIdx + 1));
+  const remapped = kept.map(({ shape }) =>
+    isConnectorShape(shape)
+      ? {
+          ...shape,
+          fromPart: partMap.get(shape.fromPart!) ?? shape.fromPart,
+          toPart: partMap.get(shape.toPart!) ?? shape.toPart,
+        }
+      : shape,
+  );
+  return remapped.length ? syncMarkConnectors({ ...mark, extra: remapped }).extra : undefined;
+}
 export type Mark = {
   id: string;
+  deviceId?: string;
   num: number;
   variant: string | null;
   /** Canvas annotations store start and end in unscaled board coordinates. */
@@ -65,6 +255,11 @@ export type Mark = {
   status?: WorkStatus;
   view?: PageView;
   target?: Measure;
+  diagnostics?: DiagnosticItem[];
+  recipe?: ReplayStep[];
+  lastExportId?: string;
+  lastExportSeq?: number;
+  verification?: MarkVerification;
 };
 /** Applies one point transform to every figure of a mark. */
 export function mapMarkPoints<T extends { start: Point; end: Point; extra?: Shape[] }>(
@@ -152,12 +347,13 @@ export const defaultKeys: Record<Action, string> = {
   comment: "c",
   arrow: "a",
   ellipse: "o",
-  text: "t",
+  text: "",
   toggle: "m",
   inspect: "i",
 };
 export type Config = {
   project: string;
+  initialMarks?: Mark[];
   viewport: Size;
   variants: Variant[];
   shortcuts: Record<Action, string>;
@@ -168,7 +364,9 @@ export type Config = {
 };
 export function validUrl(raw: string) {
   try {
-    return ["http:", "https:"].includes(new URL(raw, location.href).protocol);
+    return ["http:", "https:"].includes(
+      new URL(raw, typeof location !== "undefined" ? location.href : "http://127.0.0.1/").protocol,
+    );
   } catch {
     return false;
   }
@@ -196,11 +394,11 @@ function parseResponsiveDevices(raw: unknown): ResponsiveDevice[] | undefined {
   const items: ResponsiveDevice[] = [];
   const seen = new Set<string>();
   for (const item of raw as Partial<ResponsiveInput>[]) {
+    const id = typeof item?.id === "string" ? item.id.trim() : "";
     if (
       !item ||
-      typeof item.id !== "string" ||
-      !item.id.trim() ||
-      seen.has(item.id) ||
+      !id ||
+      seen.has(id) ||
       typeof item.name !== "string" ||
       !item.name.trim() ||
       !Number.isInteger(item.width) ||
@@ -211,11 +409,11 @@ function parseResponsiveDevices(raw: unknown): ResponsiveDevice[] | undefined {
       item.height! > 8192
     )
       continue;
-    seen.add(item.id);
+    seen.add(id);
     const name = item.name.trim();
     const badge = (typeof item.badge === "string" && item.badge.trim()) || name;
     items.push({
-      id: item.id.trim(),
+      id,
       badge,
       name,
       label: `${name} · ${item.width} × ${item.height}`,
@@ -307,7 +505,7 @@ export function initialBoard(config: Config): Board {
     variants: config.variants,
     previewDefaultsRevision: config.previousPreviewDefaults?.revision,
     preferred: null,
-    marks: samples.map((m) => ({
+    marks: (config.initialMarks ?? samples).map((m) => ({
       ...m,
       view: {
         scroll: { x: 0, y: 0 },
@@ -353,14 +551,19 @@ export function loadBoard(key: string, config: Config, raw?: string | null): Boa
           m.end &&
           typeof m.body === "string",
       )
-    )
+    ) {
+      const normalized: Board =
+        board.preferred && !board.variants.some((v) => v.id === board.preferred)
+          ? { ...board, preferred: null }
+          : board;
       return reconcileFeedback(
-        migratePreviewDefaults(board, config),
+        migratePreviewDefaults(normalized, config),
         key,
         config.viewport,
         config.feedbackResolutions,
         config.project,
       );
+    }
   } catch {
     /* A new board can still operate without storage. */
   }
@@ -371,10 +574,13 @@ export function letter(index: number) {
 }
 export function visibleMark(mark: Mark, view: PageView, size: Size): Mark | null {
   if (mark.view?.href && view.href && mark.view.href !== view.href) return null;
-  const offset = {
-    x: ((mark.view?.scroll.x ?? 0) - view.scroll.x) / size.width,
-    y: ((mark.view?.scroll.y ?? 0) - view.scroll.y) / size.height,
-  };
+  const isFixed = !!mark.target?.fixed;
+  const offset = isFixed
+    ? { x: 0, y: 0 }
+    : {
+        x: ((mark.view?.scroll.x ?? 0) - view.scroll.x) / size.width,
+        y: ((mark.view?.scroll.y ?? 0) - view.scroll.y) / size.height,
+      };
   const recorded = mark.viewport ?? size;
   const shift = (p: Point) => ({
     x: (p.x * recorded.width) / size.width + offset.x,
@@ -390,8 +596,10 @@ export function visibleMark(mark: Mark, view: PageView, size: Size): Mark | null
 /** Inverse of visibleMark for one point: a point drawn in the current view, in the mark's own units. */
 export function toMarkSpace(mark: Mark, p: Point, view: PageView, size: Size): Point {
   const recorded = mark.viewport ?? size;
+  const dx = mark.target?.fixed ? 0 : (mark.view?.scroll.x ?? 0) - view.scroll.x;
+  const dy = mark.target?.fixed ? 0 : (mark.view?.scroll.y ?? 0) - view.scroll.y;
   return {
-    x: (p.x * size.width - ((mark.view?.scroll.x ?? 0) - view.scroll.x)) / recorded.width,
-    y: (p.y * size.height - ((mark.view?.scroll.y ?? 0) - view.scroll.y)) / recorded.height,
+    x: (p.x * size.width - dx) / recorded.width,
+    y: (p.y * size.height - dy) / recorded.height,
   };
 }

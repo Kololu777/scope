@@ -82,12 +82,21 @@ export async function captureFramesFromTab(
       const sw = Math.max(1, Math.min(vw - sx, Math.round(width * scaleX)));
       const sh = Math.max(1, Math.min(vh - sy, Math.round(height * scaleY)));
 
+      const fullW = Math.max(sw, Math.round(rect.width * scaleX));
+      const fullH = Math.max(sh, Math.round(rect.height * scaleY));
+      const dx = Math.max(0, Math.round((left - rect.left) * scaleX));
+      const dy = Math.max(0, Math.round((top - rect.top) * scaleY));
+
       const crop = document.createElement("canvas");
-      crop.width = sw;
-      crop.height = sh;
+      crop.width = fullW;
+      crop.height = fullH;
       const cropCtx = crop.getContext("2d");
       if (!cropCtx) continue;
-      cropCtx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+      if (fullW !== sw || fullH !== sh) {
+        cropCtx.fillStyle = "#f4f4f6";
+        cropCtx.fillRect(0, 0, fullW, fullH);
+      }
+      cropCtx.drawImage(full, sx, sy, sw, sh, dx, dy, sw, sh);
       result.set(id, crop.toDataURL("image/png"));
     }
 
