@@ -506,12 +506,4 @@ test("single-row header layout, 単体|キャンバス order, no top shortcut bu
   await page.mouse.click(sx, sy, { button: "right" });
   await page.mouse.click(sx, sy, { button: "right" });
   await expect(scopeToggle).toHaveAttribute("aria-checked", "true");
-
-  // #8: header screen-count comparison page shows 4 interactive candidates (A/B/C/D)
-  await page.goto("/?review=header-count");
-  await expect(page.locator(".hc-option")).toHaveCount(4);
-  await page.getByRole("button", { name: "6 画面" }).click();
-  await expect(page.locator(".hc-option").first().locator(".hc-pill")).toContainText("6画面");
-  await page.locator(".hc-pill-btn").click();
-  await expect(page.getByRole("menu")).toBeVisible();
 });

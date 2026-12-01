@@ -5,13 +5,13 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
-import { createAgentBridge } from "./scripts/agent-bridge.mjs";
-import { listLocalArtifacts } from "./scripts/local-artifacts.mjs";
+import { createAgentBridge } from "./server/agent-bridge.mjs";
+import { listLocalArtifacts } from "./server/local-artifacts.mjs";
 function clientBridge(): Plugin {
   const bundle = async () =>
     (
       await build({
-        entryPoints: ["src/bridge.ts"],
+        entryPoints: ["src/lib/bridge.ts"],
         bundle: true,
         format: "iife",
         write: false,
@@ -142,8 +142,40 @@ function agentBridge(): Plugin {
     },
   };
 }
+// Dev/test fixture server for /demo/* (Alpine Journal) without polluting public/ or dist/.
+function testDemoFixture(): Plugin {
+  const root = resolve("tests/fixtures/demo");
+  const types: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".md": "text/markdown; charset=utf-8",
+  };
+  return {
+    name: "scope-test-demo-fixture",
+    configureServer(server) {
+      server.middlewares.use("/demo", async (req, res, next) => {
+        try {
+          const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+          const path = decodeURIComponent(parsed.pathname);
+          const file = join(root, path === "/" || path.endsWith("/") ? path + "index.html" : path);
+          const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
+          if (!found || !found.isFile()) return next();
+          res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
+          res.setHeader("Cache-Control", "no-cache");
+          createReadStream(file).pipe(res);
+        } catch (e) {
+          next(e);
+        }
+      });
+    },
+  };
+}
 export default defineConfig({
-  plugins: [react(), clientBridge(), localArtifacts(), agentBridge()],
+  plugins: [react(), clientBridge(), localArtifacts(), testDemoFixture(), agentBridge()],
   build: { rollupOptions: { input: { board: "index.html", counter: "counter/index.html" } } },
   server: {
     host: "127.0.0.1",

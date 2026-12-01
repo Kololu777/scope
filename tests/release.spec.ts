@@ -10,7 +10,7 @@ test("review tabs keep drafts and lazy chunks across edits and explicit releases
   context,
 }) => {
   const dir = await mkdtemp(join(tmpdir(), "scope-release-test-"));
-  const runner = resolve("scripts/local-scope.mjs");
+  const runner = resolve("server/local-scope.mjs");
   const fixture = async (version: string) => {
     await writeFile(
       join(dir, "index.html"),

@@ -36,11 +36,9 @@ test("outer rectangle crosses the preview boundary and survives export, resize, 
   await expect(shape).toHaveCount(0);
 });
 
-test("workspace gallery opens saved custom boards and four live button alternatives", async ({
-  page,
-}) => {
+test("workspace gallery opens saved custom boards and built-in workspaces", async ({ page }) => {
   await page.goto("/?workspaces");
-  await expect(page.locator(".workspace-card")).toHaveCount(6);
+  await expect(page.locator(".workspace-card")).toHaveCount(3);
   await expect
     .poll(() =>
       page
@@ -58,22 +56,12 @@ test("workspace gallery opens saved custom boards and four live button alternati
   await page.getByRole("link", { name: "ワークスペース一覧" }).click();
   await page.reload();
   await expect(page.getByRole("link", { name: "Header を開く" })).toContainText("ヘッダーの確認");
-  await page.getByRole("link", { name: "注釈の操作ボタン を開く" }).click();
+  await page.getByRole("link", { name: "Tally を開く", exact: true }).click();
+  await expect(page.locator(".candidate")).toHaveCount(4);
   await page.getByRole("switch").click();
-  for (let i = 0; i < 4; i++) {
-    const f = page.frameLocator(".preview-window iframe").nth(i);
-    await expect(f.getByRole("button", { name: "保存", exact: true })).toHaveText("保存");
-    await expect(f.getByRole("button", { name: "キャンセル", exact: true })).toHaveText(
-      "キャンセル",
-    );
-    if (i === 2) {
-      await f.getByRole("button", { name: "キー操作" }).click();
-      await expect(f.locator(".key-legend")).toContainText("Esc");
-    }
-    await f.getByRole("textbox", { name: "フィードバック" }).fill("この案");
-    await f.getByRole("textbox").press("Control+Enter");
-    await expect(f.getByRole("button", { name: "注釈を編集" })).toBeVisible();
-  }
+  const firstCounter = page.frameLocator(".preview-window iframe").first();
+  await firstCounter.getByRole("button", { name: "1 増やす" }).click();
+  await expect(firstCounter.getByRole("status", { name: "カウント" })).toHaveText("1");
 });
 
 test("feedback moves from export to in progress and completion with a persistent resolution", async ({

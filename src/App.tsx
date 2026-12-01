@@ -1,49 +1,43 @@
-import { verificationDiffLabel } from "../scripts/verification.mjs";
+import { verificationDiffLabel } from "../server/verification.mjs";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { ViewportPicker, ViewportForm, proportionalHeight } from "./ViewportPicker";
-import { GridZoom } from "./GridZoom";
-import { WorkspaceView, useViewState, SyncViewButton } from "./WorkspaceView";
-import { useBoardHistory } from "./useBoardHistory";
-import { BoardStage, type BoardView } from "./BoardStage";
+import { proportionalHeight } from "./components/board/ViewportPicker";
+import { GridZoom } from "./components/board/GridZoom";
+import { WorkspaceView, useViewState } from "./components/common/WorkspaceView";
+import { useBoardDiagnostics } from "./hooks/useBoardDiagnostics";
+import { useBoardHistory } from "./hooks/useBoardHistory";
+import { useBoardShortcuts } from "./hooks/useBoardShortcuts";
+import { BoardHeader } from "./components/board/BoardHeader";
+import {
+  BoardModals,
+  editDraftGeometry,
+  type DraftSnapshot,
+  type Modal,
+} from "./components/board/BoardModals";
+import { BoardStatusBar } from "./components/board/BoardStatusBar";
+import { ResponsiveDeviceBar } from "./components/board/ResponsiveDeviceBar";
+import { BoardStage, type BoardView } from "./components/board/BoardStage";
 import {
   reconcileFeedback,
   watchReleasedFeedback,
   type FeedbackResolution,
-} from "./releasedFeedback";
-import { storageKeyFor, captureWorkspaceCover } from "./workspaces";
-import { WorkspaceRectangles } from "./WorkspaceRectangles";
-import { isEditableEventTarget, measure as measureElement, pageView } from "./inspect";
+} from "./lib/releasedFeedback";
+import { storageKeyFor, captureWorkspaceCover } from "./lib/workspaces";
+import { WorkspaceRectangles } from "./components/board/WorkspaceRectangles";
+import { measure as measureElement, pageView } from "./lib/inspect";
 import {
-  ChevronRight,
-  CloudUpload,
-  Code2,
   Focus,
   GitBranch,
-  Keyboard,
   Layers2,
   LayoutGrid,
   MonitorSmartphone,
   Move,
-  PanelRight,
-  Plug,
-  Plus,
   RotateCcw,
-  Save,
 } from "lucide-react";
-import { DrawingTools } from "./DrawingTools";
-import { Inspector } from "./Inspector";
-import { Kanban } from "./Kanban";
-import { AgentDialog } from "./AgentDialog";
-import { ResponsiveCanvas } from "./ResponsiveCanvas";
-import {
-  autoFlowLayout,
-  detectFlowEdgesAsync,
-  discoverFramePaths,
-  flowPositions,
-  originOf,
-  type FlowEdge,
-} from "./routes";
+import { DrawingTools } from "./components/board/DrawingTools";
+import { Inspector } from "./components/board/Inspector";
+import { ResponsiveCanvas } from "./components/board/ResponsiveCanvas";
+import { autoFlowLayout, detectFlowEdgesAsync, flowPositions, type FlowEdge } from "./lib/routes";
 import {
   deviceCatalog,
   resolveActiveDevices,
@@ -52,48 +46,37 @@ import {
   matchesOwnedDevice,
   sameSize,
   saveDefaultDevices,
-} from "./responsive";
-import { folderName } from "./agentBridge";
+} from "./lib/responsive";
 import {
   statusOf,
   isOuterMark,
   inFeedbackView,
   orderedFeedback,
-  markContentFingerprint,
   type FeedbackView,
   type WorkStatus,
-} from "./model";
-import type { MarkPatch } from "./boardOps";
-import { Preview } from "./Preview";
-import { Dialog } from "./Dialog";
-import { VariantForm, ExportForm, ResolutionForm } from "./Forms";
-import { AnchoredMarkEditor, rectangleOptions, type RectangleMode } from "./RectangleEditor";
-import { inspectAt, readView } from "./frame-api";
+} from "./lib/model";
+import { Preview } from "./components/board/Preview";
+import { inspectAt, readView } from "./lib/frame-api";
 import {
   inspectSnapshotAt,
-  loadSnapshotDiagnostics,
   pwCapture,
   pwCreateSnapshot,
   pwDeleteSnapshot,
   pwVerifyExport,
-} from "./pwClient";
-import { downloadRegressionSpec } from "./testExport";
-import { makeDiagnosticsPrompt } from "./export";
+} from "./lib/pwClient";
+import { downloadRegressionSpec } from "./lib/testExport";
+import { makeDiagnosticsPrompt } from "./lib/export";
 import {
   colors,
-  diagnosticKey,
   emptyView,
   isConnectorShape,
   letter,
   moveKanbanCard,
-  names,
-  removeMarkShape,
   shapeKinds,
   syncMarkConnectors,
   toMarkSpace,
-} from "./model";
+} from "./lib/model";
 import type {
-  Action,
   Config,
   DiagnosticItem,
   InspectCapability,
@@ -103,47 +86,11 @@ import type {
   PageView,
   Point,
   Shape,
-  ShapeKind,
   Size,
   Tool,
   Variant,
-} from "./model";
-type DraftSnapshot = Pick<Mark, "start" | "end" | "extra" | "target" | "body">;
+} from "./lib/model";
 
-type Modal =
-  | { type: "keys" | "viewport" | "agent" }
-  | { type: "export"; diagnosticsOnly?: { variantId: string; items: DiagnosticItem[] } }
-  | { type: "kanban"; compareMarkId?: string }
-  | { type: "variant"; variant: Variant | null; bulk?: boolean; playwright?: boolean }
-  | { type: "resolution"; mark: Mark; fromKanban?: boolean }
-  // `adding` keeps a shape tool armed for continuous drawing while the editor stays open.
-  | {
-      type: "mark";
-      mark: Mark;
-      openedMark?: Mark;
-      existing: boolean;
-      adding?: ShapeKind;
-      geometryHistory?: DraftSnapshot[];
-      geometryFuture?: DraftSnapshot[];
-    }
-  | null;
-
-function editDraftGeometry(
-  draft: Extract<Modal, { type: "mark" }>,
-  mark: Mark,
-  prevBodyOverride?: string,
-) {
-  const { start, end, extra, target, body } = draft.mark;
-  return {
-    ...draft,
-    mark,
-    geometryHistory: [
-      ...(draft.geometryHistory ?? []),
-      { start, end, extra, target, body: prevBodyOverride ?? body },
-    ],
-    geometryFuture: [],
-  };
-}
 type AppProps = {
   renderGuide?: (variant: Variant) => import("react").ReactNode;
   config: Config;
@@ -153,15 +100,9 @@ type AppProps = {
   defaultAnnotate?: boolean;
   flowLayout?: boolean;
   initialPositions?: Record<string, Point>;
-  keyTrial?: string;
-  rectangleMode?: RectangleMode;
-  trial?: boolean;
 };
 export function App(props: AppProps) {
-  const storageKey =
-    storageKeyFor(props.config, props.selfReview, props.customId) +
-    (props.trial ? ".rect-" + (props.rectangleMode ?? "edge") : "") +
-    (props.keyTrial ? ".keys-" + props.keyTrial : "");
+  const storageKey = storageKeyFor(props.config, props.selfReview, props.customId);
   return (
     <WorkspaceView id={storageKey}>
       <BoardApp {...props} storageKey={storageKey} />
@@ -177,8 +118,6 @@ function BoardApp({
   defaultAnnotate = true,
   flowLayout = false,
   initialPositions,
-  rectangleMode = "edge",
-  trial = false,
   storageKey,
 }: AppProps & { storageKey: string }) {
   const {
@@ -199,29 +138,39 @@ function BoardApp({
     pwJob,
     applyVerificationReport,
   } = useBoardHistory(storageKey, baseConfig);
-  const [snapshotDiagnostics, setSnapshotDiagnostics] = useState<Record<string, DiagnosticItem[]>>(
-    {},
-  );
-  const snapshotDiagnosticsRef = useRef(snapshotDiagnostics);
-  snapshotDiagnosticsRef.current = snapshotDiagnostics;
-  const [selectedDiagByVariant, setSelectedDiagByVariant] = useState<Record<string, string[]>>({});
-  const [hoveredDiagKey, setHoveredDiagKey] = useState<string | null>(null);
-  const defaultDiagnosticKeys = useCallback((items: DiagnosticItem[]) => {
-    const errors = items.filter((d) => d.severity === "error");
-    return (errors.length ? errors : items).map(diagnosticKey);
-  }, []);
-  const [snapshottingId, setSnapshottingId] = useState<string | null>(null);
-  const [diagnosingId, setDiagnosingId] = useState<string | null>(null);
-  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const {
+    byVariant: snapshotDiagnostics,
+    byVariantRef: snapshotDiagnosticsRef,
+    hoveredKey: hoveredDiagKey,
+    busy: { snapshottingId, diagnosingId, verifyingId },
+    selectedKeysFor: selectedDiagnosticKeysFor,
+    toggleSelect: toggleDiagnosticSelect,
+    setSelection: setDiagnosticSelection,
+    setHovered: setHoveredDiagKey,
+    setVariantDiagnostics,
+    setSnapshottingId,
+    setDiagnosingId,
+    setVerifyingId,
+  } = useBoardDiagnostics(rawBoard.variants);
   const rawBoardRef = useRef(rawBoard);
   rawBoardRef.current = rawBoard;
   const [arranging, setArranging] = useState(false);
-  const [canvasNavHost, setCanvasNavHost] = useState<HTMLDivElement | null>(null);
+  const [pendingConnect, setPendingConnect] = useState(false);
+  const [editingInteracting, setEditingInteracting] = useState(false);
   const [layoutNotice, setLayoutNotice] = useState<{ text: string; undoable?: boolean } | null>(
     null,
   );
+  const [layoutError, setLayoutError] = useState("");
+  const [savedDefaultMsg, setSavedDefaultMsg] = useState(false);
+  const [flowScanTick, setFlowScanTick] = useState(0);
+  const [defaultDeviceTick, setDefaultDeviceTick] = useState(0);
+  const [canvasNavHost, setCanvasNavHost] = useState<HTMLDivElement | null>(null);
   const notify = useCallback((text: string, undoable = false) => {
     setLayoutNotice({ text, undoable });
+  }, []);
+  const resetMarkInteraction = useCallback(() => {
+    setPendingConnect(false);
+    setEditingInteracting(false);
   }, []);
   useEffect(() => {
     if (!layoutNotice) return;
@@ -290,9 +239,6 @@ function BoardApp({
     [responsiveCanvas, setResponsiveCanvas] = useViewState("canvas.responsive", false),
     [showFlowLines, setShowFlowLines] = useViewState("canvas.flowLines", true),
     [flowEdges, setFlowEdges] = useState<FlowEdge[]>([]),
-    [flowScanTick, setFlowScanTick] = useState(0),
-    [defaultDeviceTick, setDefaultDeviceTick] = useState(0),
-    [savedDefaultMsg, setSavedDefaultMsg] = useState(false),
     [modal, setModal] = useViewState<Modal>("modal", null);
   const catalogDevices = useMemo(() => deviceCatalog(config.responsive), [config.responsive]);
   const defaultDeviceIds = useMemo(() => {
@@ -344,37 +290,7 @@ function BoardApp({
     );
     if (pending.length) dispatch({ type: "applyAgentUpdates", updates: pending });
   }, [agentUpdates, editingModal, rawBoard.appliedAgentUpdates, rawBoard.marks, dispatch]);
-  useEffect(() => {
-    let cancelled = false;
-    const snapVariants = rawBoard.variants.filter((v) => v.snapshot?.diagnosticsUrl);
-    if (!snapVariants.length) return;
-    void Promise.all(
-      snapVariants.map(async (v) => ({
-        id: v.id,
-        items: await loadSnapshotDiagnostics(v.snapshot!.diagnosticsUrl).catch(() => []),
-      })),
-    ).then((entries) => {
-      if (cancelled) return;
-      setSnapshotDiagnostics((prev) => {
-        const next = { ...prev };
-        for (const e of entries) next[e.id] = e.items;
-        return next;
-      });
-      setSelectedDiagByVariant((prev) => {
-        const next = { ...prev };
-        for (const e of entries) {
-          if (!(e.id in next)) next[e.id] = defaultDiagnosticKeys(e.items);
-        }
-        return next;
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [rawBoard.variants, defaultDiagnosticKeys]);
   const [hand, setHand] = useViewState("hand", false);
-  const [pendingConnect, setPendingConnect] = useState(false);
-  const [editingInteracting, setEditingInteracting] = useState(false);
   function showView(next: BoardView) {
     setHand(false);
     setView(next);
@@ -402,8 +318,7 @@ function BoardApp({
       view?: PageView;
       surface?: "live" | "snapshot";
       url?: string;
-    } | null>("measure", null),
-    [layoutError, setLayoutError] = useState("");
+    } | null>("measure", null);
   const resolvedActiveDevice = activeResponsiveDevices.some((d) => d.id === activeDevice)
     ? activeDevice
     : activeResponsiveDevices[0].id;
@@ -466,11 +381,11 @@ function BoardApp({
   }
   function saveAsDefaultDevices() {
     saveDefaultDevices(activeResponsiveIds);
-    setDefaultDeviceTick((n) => n + 1);
     dispatch(
       { type: "setResponsiveDevices", responsiveDevices: undefined },
       { type: "setResponsiveDevices", responsiveDevices: rawBoard.responsiveDevices },
     );
+    setDefaultDeviceTick((n) => n + 1);
     setSavedDefaultMsg(true);
   }
   function resetBoardDevices() {
@@ -535,21 +450,24 @@ function BoardApp({
       : activeInspectCap.state === "unavailable"
         ? `要素を調べる${inspectShortcut} — 別オリジン・ブリッジ未接続のため使用できません（静止画＋DOM解析に切替で利用可能）`
         : `要素を調べる${inspectShortcut} — DOM 接続を確認中…`;
-  function choose(t: Tool) {
-    if (modal?.type === "mark") {
-      // The dock switches the figure being added while keeping the editor open.
-      const kind = shapeKinds.find((k) => k === t);
+  const choose = useCallback(
+    (t: Tool) => {
+      if (modal?.type === "mark") {
+        // The dock switches the figure being added while keeping the editor open.
+        const kind = shapeKinds.find((k) => k === t);
+        setHand(false);
+        setModal((old) => (old?.type === "mark" ? { ...old, adding: kind } : old));
+        return;
+      }
       setHand(false);
-      setModal((old) => (old?.type === "mark" ? { ...old, adding: kind } : old));
-      return;
-    }
-    setHand(false);
-    setInspectMode(false);
-    setMarkId(null);
-    setTool(t);
-    setTab("notes");
-    setAnnotate(true);
-  }
+      setInspectMode(false);
+      setMarkId(null);
+      setTool(t);
+      setTab("notes");
+      setAnnotate(true);
+    },
+    [modal?.type, setHand, setModal, setMarkId, setTool, setTab, setAnnotate],
+  );
   const toggleInspectMode = useCallback(() => {
     if (!canInspect) return;
     setHand(false);
@@ -613,88 +531,26 @@ function BoardApp({
       };
     });
   }, []);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      const inInput = isEditableEventTarget(e);
-      if (modal?.type === "mark") {
-        if (e.isComposing || e.repeat || inInput) return;
-        const k = e.key.toLowerCase();
-        if ((e.metaKey || e.ctrlKey) && k === "z") {
-          if (e.shiftKey) {
-            if (modal.geometryFuture?.length) {
-              e.preventDefault();
-              redoDraftGeometry();
-            }
-          } else if (modal.geometryHistory?.length) {
-            e.preventDefault();
-            undoDraftGeometry();
-          }
-          return;
-        }
-        if (e.altKey || e.metaKey || e.ctrlKey) return;
-        const shapeAction = shapeKinds.find(
-          (a) => config.shortcuts[a] && config.shortcuts[a] === k,
-        );
-        if (shapeAction) {
-          e.preventDefault();
-          setHand(false);
-          setModal((old) => (old?.type === "mark" ? { ...old, adding: shapeAction } : old));
-        }
-        return;
-      }
-      if (modal || e.isComposing || e.repeat || inInput) return;
-      const k = e.key.toLowerCase();
-      if (e.metaKey || e.ctrlKey) {
-        if (k === "z") {
-          e.preventDefault();
-          if (e.shiftKey) redo();
-          else undo();
-        }
-        return;
-      }
-      if (e.altKey) return;
-      if ((k === "delete" || k === "backspace") && annotate && tab === "notes" && selectedMark) {
-        e.preventDefault();
-        deleteMark(selectedMark.id);
-        return;
-      }
-      if (k === "?") {
-        e.preventDefault();
-        setModal({ type: "keys" });
-        return;
-      }
-      if (k === "escape") {
-        setHand(false);
-        setInspectMode(false);
-        setTool("select");
-        setMarkId(null);
-        return;
-      }
-      const action = (Object.keys(config.shortcuts) as Action[]).find(
-        (a) => config.shortcuts[a] && config.shortcuts[a] === k,
-      );
-      if (!action) return;
-      e.preventDefault();
-      if (action === "toggle") toggleAnnotate();
-      else if (action === "inspect") toggleInspectMode();
-      else choose(action);
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [
+  useBoardShortcuts({
     modal,
-    config,
-    redo,
+    setModal,
+    shortcuts: config.shortcuts,
     undo,
+    redo,
     undoDraftGeometry,
     redoDraftGeometry,
-    selectedMark,
     annotate,
     tab,
+    selectedMark,
     deleteMark,
+    setHand,
+    setInspectMode,
+    setTool,
+    setMarkId,
     toggleAnnotate,
     toggleInspectMode,
-  ]);
+    choose,
+  });
   function activate(id: string) {
     if (current.id !== id) {
       measureToken.current++;
@@ -870,11 +726,7 @@ function BoardApp({
         measureElement(window, { x: a.x * mark.viewport.width, y: a.y * mark.viewport.height }) ??
         undefined;
     }
-    if (kind === "rectangle" && rectangleMode === "side") setInspector(true);
-    const initialDrawKind =
-      kind === "rectangle" && rectangleMode === "later"
-        ? undefined
-        : shapeKinds.find((k) => k === kind);
+    const initialDrawKind = shapeKinds.find((k) => k === kind);
     setModal({ type: "mark", mark, existing: false, adding: initialDrawKind });
     if (id === null) return;
     const variantObj = board.variants.find((v) => v.id === id);
@@ -1229,12 +1081,7 @@ function BoardApp({
       if (prev.url !== v.url) {
         measureToken.current++;
         setMeasure((cur) => (cur?.id === v.id ? null : cur));
-        setSnapshotDiagnostics((old) => {
-          if (!(v.id in old)) return old;
-          const next = { ...old };
-          delete next[v.id];
-          return next;
-        });
+        setVariantDiagnostics(v.id, null);
       }
       activate(v.id);
       setModal(null);
@@ -1381,12 +1228,7 @@ function BoardApp({
         },
         { type: "upsertVariant", updateOnly: true, variant: prev },
       );
-      setSnapshotDiagnostics((prevDiag) => ({ ...prevDiag, [v.id]: res.diagnostics }));
-      setSelectedDiagByVariant((prevSel) => ({
-        ...prevSel,
-        [v.id]: defaultDiagnosticKeys(res.diagnostics),
-      }));
-      setHoveredDiagKey(null);
+      setVariantDiagnostics(v.id, res.diagnostics);
       notify(
         `静止画＋DOM マップを更新しました${res.diagnostics.length ? `（診断 ${res.diagnostics.length} 件）` : ""}`,
       );
@@ -1466,12 +1308,7 @@ function BoardApp({
             ...tagged,
           ]
         : tagged;
-      setSnapshotDiagnostics((prev) => ({ ...prev, [v.id]: nextItems }));
-      setSelectedDiagByVariant((prevSel) => ({
-        ...prevSel,
-        [v.id]: defaultDiagnosticKeys(nextItems),
-      }));
-      setHoveredDiagKey(null);
+      setVariantDiagnostics(v.id, nextItems);
       notify(
         tagged.length
           ? `${v.name}: ${tagged.length} 件の診断を検出しました`
@@ -1527,21 +1364,6 @@ function BoardApp({
       adding: shapeKinds.find((k) => k === mark.kind),
     });
   }
-  function selectedDiagnosticKeysFor(variantId: string) {
-    const stored = selectedDiagByVariant[variantId];
-    return new Set(stored ?? defaultDiagnosticKeys(snapshotDiagnostics[variantId] ?? []));
-  }
-  function toggleDiagnosticSelect(variantId: string, d: DiagnosticItem) {
-    const key = diagnosticKey(d);
-    setSelectedDiagByVariant((prev) => {
-      const base = prev[variantId] ?? defaultDiagnosticKeys(snapshotDiagnostics[variantId] ?? []);
-      const next = base.includes(key) ? base.filter((x) => x !== key) : [...base, key];
-      return { ...prev, [variantId]: next };
-    });
-  }
-  function setDiagnosticSelection(variantId: string, keys: string[]) {
-    setSelectedDiagByVariant((prev) => ({ ...prev, [variantId]: keys }));
-  }
   async function copyDiagnosticsPrompt(variant: Variant, items: DiagnosticItem[]) {
     if (!items.length) return;
     const idx = board.variants.indexOf(variant);
@@ -1565,7 +1387,7 @@ function BoardApp({
   }
   useEffect(() => {
     setHoveredDiagKey(null);
-  }, [tab, current.id]);
+  }, [tab, current.id, setHoveredDiagKey]);
   async function verifyMark(m: Mark) {
     const exportId = m.lastExportId ?? m.verification?.exportId;
     if (!exportId || verifyingId) return;
@@ -1596,104 +1418,24 @@ function BoardApp({
       data-scope-source="src/App.tsx"
       onContextMenu={rightClick}
     >
-      <header className="topbar">
-        <div className="brand" title="Scope">
-          <img src="/scope.svg" alt="Scope" />
-        </div>
-        <span className="brand-divider" />
-        <nav className="breadcrumb" aria-label="現在のワークスペース">
-          <a href="/?workspaces" aria-label="ワークスペース一覧">
-            <Layers2 size={15} />
-            <span>ワークスペース</span>
-          </a>
-          <ChevronRight size={13} />
-          <strong>{config.project}</strong>
-          <span
-            className="breadcrumb-count"
-            title={`キャンバス内の画面数: ${board.variants.length}`}
-            aria-label={`キャンバス内の画面数 ${board.variants.length}`}
-          >
-            {board.variants.length}
-          </span>
-        </nav>
-        <span className="head-divider topbar-board-divider" />
-        <div className="topbar-board">
-          <div className="board-meta">
-            <ViewportPicker
-              size={config.viewport}
-              base={baseConfig.viewport}
-              automatic={{
-                width: automatic,
-                height: proportionalHeight(automatic, baseConfig.viewport),
-              }}
-              width={board.previewWidth}
-              height={board.previewHeight}
-              onChange={setViewport}
-              onCustom={() => setModal({ type: "viewport" })}
-            />
-            {trial && (
-              <>
-                <i />
-                <span>{rectangleOptions.find((o) => o.id === rectangleMode)?.name}</span>
-              </>
-            )}
-          </div>
-        </div>
-        <div className="top-actions">
-          <button
-            className="btn add-variant"
-            aria-label="候補を追加"
-            title="候補を追加"
-            onClick={() => setModal({ type: "variant", variant: null })}
-          >
-            <Plus size={16} />
-            <span className="top-btn-label">候補を追加</span>
-          </button>
-          <SyncViewButton />
-          <button
-            className={"agent-pill" + (boundAgent ? " connected" : "")}
-            type="button"
-            aria-label={boundAgent ? boundAgent.label || boundAgent.name : "Agent"}
-            title={
-              boundAgent
-                ? `${boundAgent.label || boundAgent.name}${boundAgent.cwd ? ` (${boundAgent.cwd})` : ""}`
-                : "ローカルの TUI Agent に接続"
-            }
-            onClick={() => setModal({ type: "agent" })}
-          >
-            {boundAgent ? (
-              <>
-                <i className={"agent-dot " + (boundAgent.busy ? "busy" : "online")} />
-                <span className="top-btn-label">{boundAgent.label || boundAgent.name}</span>
-                {boundAgent.cwd && (
-                  <span className="agent-pill-dir">{folderName(boundAgent.cwd)}</span>
-                )}
-              </>
-            ) : (
-              <>
-                <Plug size={14} />
-                <span className="top-btn-label">
-                  {agents.length ? `Agent (${agents.length})` : "Agent"}
-                </span>
-              </>
-            )}
-          </button>
-          <button className="btn primary export-top" onClick={() => setModal({ type: "export" })}>
-            <Code2 size={16} />
-            プロンプト出力
-          </button>
-          {!inspector && (
-            <button
-              className="icon"
-              onClick={() => setInspector(true)}
-              title="インスペクターを開く"
-              aria-label="インスペクターを開く"
-            >
-              <PanelRight />
-            </button>
-          )}
-        </div>
-      </header>
+      <BoardHeader
+        project={config.project}
+        variantCount={board.variants.length}
+        viewport={config.viewport}
+        baseViewport={baseConfig.viewport}
+        automaticWidth={automatic}
+        previewWidth={board.previewWidth}
+        previewHeight={board.previewHeight}
+        agents={agents}
+        boundAgent={boundAgent}
+        inspector={inspector}
+        onViewportChange={setViewport}
+        onOpenCustomViewport={() => setModal({ type: "viewport" })}
+        onAddVariant={() => setModal({ type: "variant", variant: null })}
+        onOpenAgent={() => setModal({ type: "agent" })}
+        onOpenExport={() => setModal({ type: "export" })}
+        onOpenInspector={() => setInspector(true)}
+      />
       <div className={"workspace " + (inspector ? "" : "closed-inspector")}>
         <main className="work-area">
           <section className="canvas-area" aria-label="比較キャンバス">
@@ -1859,58 +1601,15 @@ function BoardApp({
               </div>
             )}
             {isResponsiveCanvas && (
-              <div className="responsive-device-bar" aria-label="このワークスペースの表示端末">
-                <span className="responsive-device-label">表示端末</span>
-                <div className="responsive-device-chips" role="group" aria-label="端末を選択">
-                  {catalogDevices.map((device) => {
-                    const on = activeResponsiveIds.includes(device.id);
-                    return (
-                      <button
-                        key={device.id}
-                        type="button"
-                        className={"responsive-device-chip" + (on ? " on" : "")}
-                        aria-pressed={on}
-                        data-device-chip={device.id}
-                        onClick={() => toggleResponsiveDevice(device.id)}
-                      >
-                        <strong>{device.name}</strong>
-                        <span>
-                          {device.size.width}×{device.size.height}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="responsive-device-actions">
-                  {differsFromDefault && (
-                    <>
-                      <button
-                        type="button"
-                        className="responsive-device-action"
-                        title="この選択を他のワークスペースの初期表示にも使う"
-                        onClick={saveAsDefaultDevices}
-                      >
-                        <Save size={12} />
-                        標準として保存
-                      </button>
-                      <button
-                        type="button"
-                        className="responsive-device-action"
-                        title="標準の端末セットに戻す"
-                        onClick={resetBoardDevices}
-                      >
-                        <RotateCcw size={12} />
-                        標準に戻す
-                      </button>
-                    </>
-                  )}
-                  {savedDefaultMsg && !differsFromDefault && (
-                    <span className="responsive-saved-msg" role="status">
-                      標準に保存しました
-                    </span>
-                  )}
-                </div>
-              </div>
+              <ResponsiveDeviceBar
+                devices={catalogDevices}
+                activeIds={activeResponsiveIds}
+                differsFromDefault={differsFromDefault}
+                savedDefaultMsg={savedDefaultMsg}
+                onToggleDevice={toggleResponsiveDevice}
+                onSaveAsDefault={saveAsDefaultDevices}
+                onResetDefaults={resetBoardDevices}
+              />
             )}
             {isResponsiveCanvas && (
               <ResponsiveCanvas
@@ -2429,34 +2128,13 @@ function BoardApp({
           />
         )}
       </div>
-      <footer className="statusbar">
-        <span>
-          <CloudUpload size={14} />
-          {saved ? "ローカルに保存済み" : "ブラウザに保存できません"}
-        </span>
-        <span className="footer-count">
-          <i />
-          {board.variants.length} 候補
-          <i />
-          {visibleMarks.length} 注釈
-          {pwJob && (pwJob.state === "Queued" || pwJob.state === "Running") && (
-            <>
-              <i />
-              <span className="pw-status-pill">
-                {pwJob.kind === "Verify"
-                  ? "After 検証中…"
-                  : pwJob.kind === "Snapshot"
-                    ? "スナップショット生成中…"
-                    : "実ブラウザ処理中…"}
-              </span>
-            </>
-          )}
-        </span>
-        <button onClick={() => setModal({ type: "keys" })}>
-          <Keyboard size={14} />
-          ショートカット <kbd>?</kbd>
-        </button>
-      </footer>
+      <BoardStatusBar
+        saved={saved}
+        variantCount={board.variants.length}
+        markCount={visibleMarks.length}
+        pwJob={pwJob}
+        onOpenShortcuts={() => setModal({ type: "keys" })}
+      />
       {selfReview && (annotate || (anchoredMark && isOuterMark(anchoredMark))) && (
         <WorkspaceRectangles
           armed={outerDrawing || outerAdding}
@@ -2483,324 +2161,40 @@ function BoardApp({
           onGeometry={updateGeometry}
         />
       )}
-      {modal?.type === "viewport" && (
-        <ViewportForm
-          size={config.viewport}
-          onSave={(s) => {
-            setViewport(s.width, s.height);
-            setModal(null);
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal?.type === "keys" && (
-        <Dialog title="キーボードショートカット" onClose={() => setModal(null)}>
-          <div className="shortcut-list">
-            {Object.entries(config.shortcuts)
-              .filter(([action]) => action !== "text")
-              .map(([action, key]) => (
-                <div key={action}>
-                  <span>
-                    {action === "toggle"
-                      ? "注釈モードを切り替え"
-                      : action === "inspect"
-                        ? "レイアウト解析"
-                        : names[action as Tool]}
-                  </span>
-                  <kbd>{key?.toUpperCase() || "未設定"}</kbd>
-                </div>
-              ))}
-            <div>
-              <span>元に戻す / やり直す</span>
-              <kbd>Ctrl / ⌘ + (Shift) Z</kbd>
-            </div>
-            <div>
-              <span>注釈モードを切り替え（マウス）</span>
-              <kbd>右クリック × 2</kbd>
-            </div>
-            <div>
-              <span>選択した注釈を削除</span>
-              <kbd>Delete / Backspace</kbd>
-            </div>
-          </div>
-          <p className="help">public/scope.config.json の shortcuts で変更できます。</p>
-        </Dialog>
-      )}
-      {modal?.type === "mark" && (
-        <AnchoredMarkEditor
-          key={modal.mark.id}
-          mode={rectangleMode}
-          size={modal.mark.viewport ?? config.viewport}
-          onColor={(color: string) =>
-            setModal((old) =>
-              old?.type === "mark" ? { ...old, mark: { ...old.mark, color } } : old,
-            )
-          }
-          mark={modal.mark}
-          existing={modal.existing}
-          drawKind={modal.adding ?? null}
-          pendingConnect={pendingConnect}
-          suppressed={editingInteracting || pendingConnect}
-          onDrawKindChange={(kind) => {
-            setHand(false);
-            setModal((old) => (old?.type === "mark" ? { ...old, adding: kind ?? undefined } : old));
-          }}
-          onClose={() => {
-            setPendingConnect(false);
-            setEditingInteracting(false);
-            setModal(null);
-          }}
-          onRemoveShape={(index, nextBody, prevBody) =>
-            setModal((old) =>
-              old?.type === "mark"
-                ? editDraftGeometry(
-                    old,
-                    {
-                      ...old.mark,
-                      extra: removeMarkShape(old.mark, index),
-                      ...(nextBody !== undefined ? { body: nextBody } : {}),
-                    },
-                    prevBody,
-                  )
-                : old,
-            )
-          }
-          onSave={(m) => {
-            const old = rawBoardRef.current.marks.find((note) => note.id === m.id);
-            if (old) {
-              const baseline = modal.openedMark ?? old;
-              const extra = m.extra?.length ? m.extra : undefined;
-              const baseExtra = baseline.extra?.length ? baseline.extra : undefined;
-              const bodyChanged = m.body !== baseline.body;
-              const colorChanged = m.color !== baseline.color;
-              const startChanged = JSON.stringify(m.start) !== JSON.stringify(baseline.start);
-              const endChanged = JSON.stringify(m.end) !== JSON.stringify(baseline.end);
-              const extraChanged = JSON.stringify(extra ?? []) !== JSON.stringify(baseExtra ?? []);
-              const targetChanged =
-                JSON.stringify(m.target ?? null) !== JSON.stringify(baseline.target ?? null);
-              if (
-                bodyChanged ||
-                colorChanged ||
-                startChanged ||
-                endChanged ||
-                extraChanged ||
-                targetChanged
-              ) {
-                const patch: MarkPatch = {};
-                const inverse: MarkPatch = {};
-                if (bodyChanged) {
-                  patch.body = m.body;
-                  inverse.body = old.body;
-                }
-                if (colorChanged) {
-                  patch.color = m.color;
-                  inverse.color = old.color;
-                }
-                if (startChanged) {
-                  patch.start = m.start;
-                  inverse.start = old.start;
-                }
-                if (endChanged) {
-                  patch.end = m.end;
-                  inverse.end = old.end;
-                }
-                if (extraChanged) {
-                  const baseList = baseExtra ?? [];
-                  const curList = extra ?? [];
-                  const allHaveIds = baseList.every((s) => !!s.id) && curList.every((s) => !!s.id);
-                  if (allHaveIds) {
-                    const baseById = new Map(baseList.map((s) => [s.id!, s]));
-                    const curById = new Map(curList.map((s) => [s.id!, s]));
-                    const oldById = new Map(
-                      (old.extra ?? []).filter((s) => s.id).map((s) => [s.id!, s]),
-                    );
-                    const removedIds = baseList
-                      .filter((s) => !curById.has(s.id!))
-                      .map((s) => s.id!);
-                    const added = curList.filter((s) => !baseById.has(s.id!));
-                    const updated = curList.filter(
-                      (s) =>
-                        baseById.has(s.id!) &&
-                        JSON.stringify(s) !== JSON.stringify(baseById.get(s.id!)),
-                    );
-                    patch.extraDiff = { removedIds, updated, added };
-                    inverse.extraDiff = {
-                      removedIds: added.map((s) => s.id!),
-                      updated: updated
-                        .map((s) => oldById.get(s.id!))
-                        .filter((s): s is Shape => !!s),
-                      added: removedIds
-                        .map((rid) => oldById.get(rid))
-                        .filter((s): s is Shape => !!s),
-                    };
-                  } else {
-                    // Send explicit empty array so JSON serialization over WS clears the server's `extra`.
-                    patch.extra = extra ?? [];
-                    inverse.extra = old.extra ?? [];
-                  }
-                }
-                if (targetChanged) {
-                  patch.target = m.target ?? null;
-                  inverse.target = old.target ?? null;
-                }
-                if (statusOf(old) === "sent") {
-                  patch.status = "todo";
-                  inverse.status = old.status;
-                }
-                dispatch(
-                  { type: "updateMark", id: m.id, patch },
-                  { type: "updateMark", id: m.id, patch: inverse },
-                );
-              }
-            } else if (
-              !modal.existing &&
-              (m.variant === null || rawBoardRef.current.variants.some((v) => v.id === m.variant))
-            ) {
-              dispatch({ type: "addMark", mark: m }, { type: "deleteMark", id: m.id });
-            }
-            if (!modal.existing && !inFeedbackView(m, feedbackView)) setFeedbackView("open");
-            setMarkId(m.id);
-            setTab("notes");
-            setModal(null);
-          }}
-          onDelete={() => {
-            deleteMark(modal.mark.id);
-            setModal(null);
-          }}
-        />
-      )}
-      {modal?.type === "variant" && (
-        <VariantForm
-          variant={modal.variant}
-          initialMode={modal.playwright ? "playwright" : modal.bulk ? "bulk" : "single"}
-          defaultBaseUrl={originOf(current.url)}
-          defaultViewport={config.viewport}
-          onClose={() => setModal(null)}
-          onSave={updateVariant}
-          onSaveMany={addManyVariants}
-          onDiscoverLinks={() => discoverFramePaths(frames.current.get(current.id), current.url)}
-          onRemove={
-            modal.variant && board.variants.length > 1
-              ? () => {
-                  const id = modal.variant!.id;
-                  const removedIndex = rawBoardRef.current.variants.findIndex(
-                    (item) => item.id === id,
-                  );
-                  const removed =
-                    removedIndex >= 0 ? rawBoardRef.current.variants[removedIndex] : undefined;
-                  const removedMarks = rawBoardRef.current.marks.filter((m) => m.variant === id);
-                  const wasPreferred = rawBoardRef.current.preferred === id;
-                  dispatch(
-                    { type: "removeVariant", id },
-                    removed
-                      ? {
-                          type: "upsertVariant",
-                          variant: removed,
-                          insertIndex: removedIndex,
-                          restorePreferred: wasPreferred,
-                          restoreMarks: removedMarks,
-                        }
-                      : undefined,
-                  );
-                  setModal(null);
-                }
-              : undefined
-          }
-        />
-      )}
-      {modal?.type === "kanban" && (
-        <Kanban
-          board={board}
-          verifyingId={verifyingId}
-          initialCompareMarkId={modal.compareMarkId ?? null}
-          onClose={() => setModal(null)}
-          onMove={moveFeedback}
-          onResolution={(mark) => setModal({ type: "resolution", mark, fromKanban: true })}
-          onVerify={(m) => void verifyMark(m)}
-          onExportTest={(m) => downloadRegressionSpec(board, m, config.viewport)}
-        />
-      )}
-      {modal?.type === "resolution" && (
-        <ResolutionForm
-          mark={modal.mark}
-          onClose={() => setModal(modal.fromKanban ? { type: "kanban" } : null)}
-          onSave={(body) => {
-            const at = new Date().toISOString();
-            const old = rawBoard.marks.find((m) => m.id === modal.mark.id);
-            dispatch(
-              {
-                type: "updateMark",
-                id: modal.mark.id,
-                patch: { status: "done", resolution: { body, at } },
-              },
-              old
-                ? {
-                    type: "updateMark",
-                    id: old.id,
-                    patch: { status: old.status, resolution: old.resolution },
-                  }
-                : undefined,
-            );
-            setModal(modal.fromKanban ? { type: "kanban" } : null);
-          }}
-        />
-      )}
-      {modal?.type === "agent" && (
-        <AgentDialog
-          boardKey={storageKey}
-          project={config.project}
-          agents={agents}
-          boundAgent={boundAgent}
-          error={agentError}
-          onBind={bindToAgent}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal?.type === "export" && (
-        <ExportForm
-          config={config}
-          board={board}
-          active={current.id}
-          frames={frames.current}
-          responsive={isResponsiveCanvas}
-          responsiveList={activeResponsiveDevices}
-          responsiveFrames={responsiveFrames.current}
-          boardKey={storageKey}
-          agents={agents}
-          boundAgent={boundAgent}
-          diagnosticsByVariant={snapshotDiagnostics}
-          diagnosticsOnly={modal.diagnosticsOnly}
-          onBindAgent={bindToAgent}
-          onOpenAgent={() => setModal({ type: "agent" })}
-          onSent={(ids, exportId, fingerprints, sourceStatuses, exportSeq) => {
-            if (
-              rawBoardRef.current.marks.some(
-                (m) =>
-                  ids.includes(m.id) &&
-                  (!fingerprints ||
-                    !(m.id in fingerprints) ||
-                    markContentFingerprint(m) === fingerprints[m.id]) &&
-                  ((statusOf(m) === "todo" &&
-                    (!sourceStatuses ||
-                      !(m.id in sourceStatuses) ||
-                      sourceStatuses[m.id] === "todo")) ||
-                    (exportId &&
-                      m.lastExportId !== exportId &&
-                      (exportSeq == null || (m.lastExportSeq ?? 0) <= exportSeq))),
-              )
-            )
-              dispatch({
-                type: "setMarksSent",
-                ids,
-                exportId,
-                exportSeq,
-                fingerprints,
-                sourceStatuses,
-              });
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
+      <BoardModals
+        modal={modal}
+        setModal={setModal}
+        config={config}
+        board={board}
+        rawBoardRef={rawBoardRef}
+        current={current}
+        storageKey={storageKey}
+        frames={frames}
+        responsiveFrames={responsiveFrames}
+        isResponsiveCanvas={isResponsiveCanvas}
+        activeResponsiveDevices={activeResponsiveDevices}
+        snapshotDiagnostics={snapshotDiagnostics}
+        agents={agents}
+        boundAgent={boundAgent}
+        agentError={agentError}
+        bindToAgent={bindToAgent}
+        verifyingId={verifyingId}
+        feedbackView={feedbackView}
+        setFeedbackView={setFeedbackView}
+        setHand={setHand}
+        setMarkId={setMarkId}
+        setTab={setTab}
+        pendingConnect={pendingConnect}
+        editingInteracting={editingInteracting}
+        onResetMarkInteraction={resetMarkInteraction}
+        dispatch={dispatch}
+        setViewport={setViewport}
+        deleteMark={deleteMark}
+        updateVariant={updateVariant}
+        addManyVariants={addManyVariants}
+        moveFeedback={moveFeedback}
+        verifyMark={verifyMark}
+      />
     </div>
   );
 }

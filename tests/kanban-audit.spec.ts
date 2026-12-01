@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Board } from "../src/model";
+import type { Board } from "../src/lib/model";
 
 const workspace = "/?workspace=kanban-audit";
 const gallery = "/?workspaces&feedback=1";

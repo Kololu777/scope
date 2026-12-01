@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Minimal zero-dependency MCP stdio server for reading Scope exports and reporting progress.
-import { verificationDiffLabel } from "./verification.mjs";
+import { verificationDiffLabel } from "../server/verification.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";

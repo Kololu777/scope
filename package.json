@@ -4,17 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node scripts/local-scope.mjs",
+    "start": "node server/local-scope.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "oxlint src tests scripts vite.config.ts",
+    "lint": "oxlint src server tests scripts vite.config.ts",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "playwright test",
     "hooks": "lefthook install",
     "model:check": "node scripts/check-model.mjs",
-    "release:local": "tsc --noEmit && node scripts/local-scope.mjs publish"
+    "release:local": "tsc --noEmit && node server/local-scope.mjs publish"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

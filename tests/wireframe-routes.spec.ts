@@ -74,42 +74,6 @@ test("bulk route modal can discover same-origin links from the active preview fr
   await expect(page.locator(".bulk-route-pill").first()).toBeVisible();
 });
 
-test("wireframe demo board renders 4 interactive pages horizontally in infinite canvas", async ({
-  page,
-}) => {
-  await page.goto("/?review=wireframe");
-  await expect(page.getByRole("button", { name: "キャンバス", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  const cards = page.locator(".infinite-stage .candidate");
-  await expect(cards).toHaveCount(4);
-  await expect(cards.nth(0)).toContainText("/home");
-  await expect(cards.nth(1)).toContainText("/work");
-  await expect(cards.nth(2)).toContainText("/work/detail");
-  await expect(cards.nth(3)).toContainText("/settings");
-  await expect(
-    cards.nth(0).frameLocator("iframe").getByRole("heading", { name: "ダッシュボード" }),
-  ).toBeVisible();
-  await expect(
-    cards.nth(3).frameLocator("iframe").getByRole("heading", { name: "ワークスペース設定" }),
-  ).toBeVisible();
-
-  // Transition lines are automatically drawn from live <a href> links.
-  await expect(page.locator('[data-flow-from="home"][data-flow-to="work"]')).toBeVisible();
-  await expect(page.locator('[data-flow-from="home"][data-flow-to="detail"]')).toBeVisible();
-  await expect(page.locator('[data-flow-from="work"][data-flow-to="detail"]')).toBeVisible();
-  await expect(page.locator('[data-flow-from="detail"][data-flow-to="settings"]')).toBeVisible();
-
-  // Toggle button hides and restores flow lines.
-  const flowToggle = page.getByRole("button", { name: /^遷移線/ });
-  await expect(flowToggle).toHaveAttribute("aria-pressed", "true");
-  await flowToggle.click();
-  await expect(page.locator(".flow-edge")).toHaveCount(0);
-  await flowToggle.click();
-  await expect(page.locator('[data-flow-from="home"][data-flow-to="work"]')).toBeVisible();
-});
-
 test("scope-wire board renders Scope's own live screens connected by real transition lines", async ({
   page,
 }) => {
@@ -140,7 +104,7 @@ test("scope-wire board renders Scope's own live screens connected by real transi
 test("auto-arrange preserves grid on zero-edge boards, keeps marks on undo, and survives reload", async ({
   page,
 }) => {
-  await page.goto("/?review=rectangles");
+  await page.goto("/");
   const tiles = page.locator(".infinite-stage [data-variant-id]");
   await expect(tiles).toHaveCount(4);
 

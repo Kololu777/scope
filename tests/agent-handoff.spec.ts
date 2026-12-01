@@ -279,7 +279,7 @@ test("opening more than 6 Scope tabs shares one SSE leader and never stalls new 
     const extra = await context.newPage();
     tabs.push(extra);
     const started = Date.now();
-    await extra.goto("/?review=canvas-toolbar");
+    await extra.goto("/");
     await expect(extra.locator(".candidate")).toHaveCount(4, { timeout: 5000 });
     expect(Date.now() - started).toBeLessThan(5000);
   } finally {

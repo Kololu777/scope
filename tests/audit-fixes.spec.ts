@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { applyBoardOp as applyOp } from "../src/boardOps";
-import { applyAgentUpdates } from "../src/agentBridge";
+import { applyBoardOp as applyOp } from "../src/lib/boardOps";
+import { applyAgentUpdates } from "../src/lib/agentBridge";
 import {
   connectorEndpoints,
   loadBoard,
@@ -10,10 +10,10 @@ import {
   visibleMark,
   type Board,
   type Mark,
-} from "../src/model";
-import { normalizeRouteKey } from "../src/routes";
-import { dedupDiagnostics, hitTestDomMap } from "../scripts/pw-geometry.mjs";
-import { verificationDiffLabel } from "../scripts/verification.mjs";
+} from "../src/lib/model";
+import { normalizeRouteKey } from "../src/lib/routes";
+import { dedupDiagnostics, hitTestDomMap } from "../server/pw-geometry.mjs";
+import { verificationDiffLabel } from "../server/verification.mjs";
 
 function baseBoard(): Board {
   return {

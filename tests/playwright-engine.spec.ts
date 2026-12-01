@@ -7,7 +7,7 @@ import {
   crawlVisit,
   dedupDiagnostics,
   hitTestDomMap,
-} from "../scripts/pw-geometry.mjs";
+} from "../server/pw-geometry.mjs";
 
 test.describe("Playwright Engine formal invariants & endpoints", () => {
   test("clampAxis and buildCropRect obey Lean 4 bounds for edge and out-of-range marks", () => {
@@ -217,26 +217,6 @@ test.describe("Playwright Engine formal invariants & endpoints", () => {
         force: true,
       }).catch(() => {});
     }
-  });
-
-  test("interactive /?review=playwright board renders all 4 pillar demos and runs live diagnostics", async ({
-    page,
-  }) => {
-    await page.goto("/?review=playwright");
-    await expect(page.locator(".candidate")).toHaveCount(4);
-    // Switch off annotation mode so user can interact directly with the live demos inside Scope
-    await page.getByRole("switch", { name: "注釈モード" }).click();
-    const diagFrame = page.frameLocator(".preview-window iframe").nth(2);
-    await expect(diagFrame.getByRole("heading", { name: /自動診断パック/ })).toBeVisible();
-    await diagFrame.getByRole("button", { name: "不具合ページを自動診断" }).click();
-    await expect(diagFrame.locator(".diagnostics-list .diag-item").first()).toBeVisible({
-      timeout: 20000,
-    });
-    const verifyFrame = page.frameLocator(".preview-window iframe").nth(3);
-    await verifyFrame.getByRole("button", { name: "Before / After 自動検証を実行" }).click();
-    await expect(verifyFrame.locator(".pw-demo-verify-banner")).toContainText("検証完了", {
-      timeout: 25000,
-    });
   });
 
   test("native Scope UI integrates diagnostics tab, snapshot toggle, and workspace capture mode", async ({

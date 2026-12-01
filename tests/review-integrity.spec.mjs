@@ -2,10 +2,10 @@ import { expect, test } from "@playwright/test";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createBoardStore, applyBoardOperation } from "../scripts/board-store.mjs";
-import { applyBoardOp } from "../src/boardOps";
-import { createPlaywrightWorker } from "../scripts/pw-worker.mjs";
-import { verificationDiffLabel, verificationSurface } from "../scripts/verification.mjs";
+import { createBoardStore, applyBoardOperation } from "../server/board-store.mjs";
+import { applyBoardOp } from "../src/lib/boardOps";
+import { createPlaywrightWorker } from "../server/pw-worker.mjs";
+import { verificationDiffLabel, verificationSurface } from "../server/verification.mjs";
 import config from "../vite.config";
 
 test("cold reads, concurrent first writes and retries share a single board revision", async () => {

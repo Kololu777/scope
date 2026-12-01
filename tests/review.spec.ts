@@ -399,83 +399,56 @@ test("a self-referencing project stops embedding further Scope boards", async ({
   expect(page.frames()).toHaveLength(3);
 });
 
-for (const mode of ["side", "bar", "edge", "later"]) {
-  test("rectangle outline stays clear throughout the " + mode + " flow", async ({ page }) => {
-    await page.goto("/?review=scope&rect=" + mode);
-    const preview = page.locator(".preview-window").first();
-    await expect(preview).toBeVisible();
-    const area = (await preview.boundingBox())!;
-    async function draw() {
-      await page.getByRole("button", { name: "四角形ツール" }).click();
-      await page.mouse.move(
-        area.x + (area.width * 728) / 1920,
-        area.y + (area.height * 337) / 1080,
-      );
-      await page.mouse.down();
-      await page.mouse.move(
-        area.x + (area.width * 1190) / 1920,
-        area.y + (area.height * 760) / 1080,
-        { steps: 8 },
-      );
-      await page.mouse.up();
-    }
-    await draw();
-    const editor = page.getByRole("dialog", { name: /四角形/ });
-    const outline = page.locator(".shape.rectangle").first();
-    async function checkClear() {
-      await expect(editor).toBeVisible();
-      await expect(outline).toBeVisible();
-      const box = (await outline.boundingBox())!,
-        card = (await editor.boundingBox())!;
-      expect(Math.abs((box.width / area.width) * 1920 - 462)).toBeLessThan(4);
-      expect(Math.abs((box.height / area.height) * 1080 - 423)).toBeLessThan(4);
-      expect(
-        box.x + box.width <= card.x ||
-          card.x + card.width <= box.x ||
-          box.y + box.height <= card.y ||
-          card.y + card.height <= box.y,
-      ).toBe(true);
-    }
-    await checkClear();
-    await page.keyboard.press("Escape");
-    await expect(outline).toHaveCount(0);
-    await expect(page.locator(".note-card")).toHaveCount(0);
-    await draw();
-    if (mode === "later") {
-      await editor.getByRole("button", { name: "枠を保存" }).click();
-      await page.locator(".note-card").click();
-    }
-    await editor.getByRole("textbox", { name: "フィードバック" }).fill("四隅の位置を確認");
-    await checkClear();
-    await editor.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.locator(".note-card")).toHaveText(/四隅の位置を確認/);
-    await page.keyboard.press("v");
-    await outline.click({ position: { x: 10, y: 10 } });
-    await expect(page.locator(".comment-bubble")).toHaveCount(0);
-    await page.locator(".mark-pin").click();
-    await checkClear();
-    await editor.getByRole("button", { name: "キャンセル" }).click();
-    await page.reload();
-    await expect(page.locator(".note-card")).toHaveText(/四隅の位置を確認/);
-  });
-}
-
-test("rectangle comparison board shows four loaded recordings linked to their live trials", async ({
-  page,
-}) => {
-  await page.goto("/?review=rectangles");
-  await expect(page.locator(".candidate")).toHaveCount(4);
-  for (const [i, mode] of ["side", "bar", "edge", "later"].entries()) {
-    const replay = page.frameLocator(".preview-window iframe").nth(i);
-    await expect(replay.getByRole("img")).toBeVisible();
-    await expect
-      .poll(() => replay.locator("img").evaluate((el) => (el as HTMLImageElement).naturalWidth))
-      .toBeGreaterThan(600);
-    await expect(replay.getByRole("link", { name: "この案を試す" })).toHaveAttribute(
-      "href",
-      "/?review=scope&rect=" + mode,
+test("rectangle outline stays clear throughout the annotation flow", async ({ page }) => {
+  await page.goto("/?review=scope");
+  const preview = page.locator(".preview-window").first();
+  await expect(preview).toBeVisible();
+  const area = (await preview.boundingBox())!;
+  async function draw() {
+    await page.getByRole("button", { name: "四角形ツール" }).click();
+    await page.mouse.move(area.x + (area.width * 728) / 1920, area.y + (area.height * 337) / 1080);
+    await page.mouse.down();
+    await page.mouse.move(
+      area.x + (area.width * 1190) / 1920,
+      area.y + (area.height * 760) / 1080,
+      { steps: 8 },
     );
+    await page.mouse.up();
   }
+  await draw();
+  const editor = page.getByRole("dialog", { name: /四角形/ });
+  const outline = page.locator(".shape.rectangle").first();
+  async function checkClear() {
+    await expect(editor).toBeVisible();
+    await expect(outline).toBeVisible();
+    const box = (await outline.boundingBox())!,
+      card = (await editor.boundingBox())!;
+    expect(Math.abs((box.width / area.width) * 1920 - 462)).toBeLessThan(4);
+    expect(Math.abs((box.height / area.height) * 1080 - 423)).toBeLessThan(4);
+    expect(
+      box.x + box.width <= card.x ||
+        card.x + card.width <= box.x ||
+        box.y + box.height <= card.y ||
+        card.y + card.height <= box.y,
+    ).toBe(true);
+  }
+  await checkClear();
+  await page.keyboard.press("Escape");
+  await expect(outline).toHaveCount(0);
+  await expect(page.locator(".note-card")).toHaveCount(0);
+  await draw();
+  await editor.getByRole("textbox", { name: "フィードバック" }).fill("四隅の位置を確認");
+  await checkClear();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.locator(".note-card")).toHaveText(/四隅の位置を確認/);
+  await page.keyboard.press("v");
+  await outline.click({ position: { x: 10, y: 10 } });
+  await expect(page.locator(".comment-bubble")).toHaveCount(0);
+  await page.locator(".mark-pin").click();
+  await checkClear();
+  await editor.getByRole("button", { name: "キャンセル" }).click();
+  await page.reload();
+  await expect(page.locator(".note-card")).toHaveText(/四隅の位置を確認/);
 });
 
 test("accidental clicks disarm tools; comments remain sharp, support multiline save and quick undoable deletion", async ({
@@ -539,9 +512,11 @@ test("arrow, ellipse, and text tools open the sharp anchored editor without blur
   page,
 }) => {
   await page.goto("/?review=scope");
+  const preview = page.locator(".preview-window").first();
   const layer = page.locator(".overlay").first();
+  await expect(preview).toBeVisible();
   await expect(layer).toBeVisible();
-  const area = (await layer.boundingBox())!;
+  const area = (await preview.boundingBox())!;
 
   async function expectNoOverlap(
     target: { x: number; y: number; width: number; height: number },
