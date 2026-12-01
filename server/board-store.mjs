@@ -797,6 +797,11 @@ export function createBoardStore(options = {}) {
       if (changed && nextBoard.variants !== rec.board.variants) {
         for (const v of rec.board.variants) {
           if (v.snapshot?.id) nextSnapshotHistory.add(v.snapshot.id);
+          if (v.deviceSnapshots && typeof v.deviceSnapshots === "object") {
+            for (const snap of Object.values(v.deviceSnapshots)) {
+              if (snap?.id) nextSnapshotHistory.add(snap.id);
+            }
+          }
         }
       }
 
@@ -833,7 +838,14 @@ export function createBoardStore(options = {}) {
     const ids = new Set();
     for (const rec of cache.values()) {
       for (const id of rec.snapshotHistory) ids.add(id);
-      for (const v of rec.board.variants) if (v.snapshot?.id) ids.add(v.snapshot.id);
+      for (const v of rec.board.variants) {
+        if (v.snapshot?.id) ids.add(v.snapshot.id);
+        if (v.deviceSnapshots && typeof v.deviceSnapshots === "object") {
+          for (const snap of Object.values(v.deviceSnapshots)) {
+            if (snap?.id) ids.add(snap.id);
+          }
+        }
+      }
     }
     return ids;
   }

@@ -19,6 +19,7 @@ import {
 } from "./model";
 import type { Board, Config, DiagnosticItem, Mark, PageView, Variant } from "./model";
 import { matchesOwnedDevice, type ResponsiveDevice } from "./responsive";
+import { resolveSurfaceSnapshot, resolveVariantViewport } from "./surface";
 
 export type AgentImageAsset = {
   id: string;
@@ -194,9 +195,7 @@ export function makeDiagnosticsPrompt(
   view: PageView | undefined,
   diagnostics: DiagnosticItem[],
 ): string {
-  const vp = variant.snapshot
-    ? { width: variant.snapshot.width, height: variant.snapshot.height }
-    : config.viewport;
+  const vp = resolveVariantViewport(variant, config.viewport);
   const url = view?.href || variant.snapshot?.url || variant.url;
   const lines = [
     "# " + config.project + " — 自動診断フィードバック",
@@ -253,8 +252,8 @@ export function makePrompt(
     );
     const view = v === "canvas" ? undefined : v ? views[v.id] : outerView;
     const size =
-      v && v !== "canvas" && v.snapshot
-        ? { width: v.snapshot.width, height: v.snapshot.height }
+      v && v !== "canvas"
+        ? resolveVariantViewport(v, config.viewport)
         : v
           ? config.viewport
           : { width: innerWidth, height: innerHeight };
@@ -487,9 +486,9 @@ export async function makeImage(
     s === "canvas"
       ? { width: 1280, height: 800 }
       : s
-        ? s.snapshot && !getOverride(capturedOverrides, variantOverrideKey(s.id), s.id)
-          ? { width: s.snapshot.width, height: s.snapshot.height }
-          : size
+        ? getOverride(capturedOverrides, variantOverrideKey(s.id), s.id)
+          ? (s.viewport ?? size)
+          : resolveVariantViewport(s, size)
         : outerSize;
   const ratio = Math.max(
     ...surfaces.map((v) => {
@@ -815,18 +814,15 @@ export async function makeResponsiveImage(
     );
     const frame = frames.get(device.id);
     let source: string, view: PageView;
+    const deviceSnap = resolveSurfaceSnapshot(variant, device.size, device.id);
     if (override) {
       source = override;
       view = await quickReadView(frame, variant.url);
-    } else if (
-      variant.snapshot?.imageUrl &&
-      variant.snapshot.width === device.size.width &&
-      variant.snapshot.height === device.size.height
-    ) {
-      source = variant.snapshot.imageUrl;
+    } else if (deviceSnap?.imageUrl) {
+      source = deviceSnap.imageUrl;
       view = {
-        href: variant.snapshot.url || new URL(variant.url, location.href).href,
-        scroll: variant.snapshot.scroll ?? { x: 0, y: 0 },
+        href: deviceSnap.url || new URL(variant.url, location.href).href,
+        scroll: deviceSnap.scroll ?? { x: 0, y: 0 },
       };
     } else {
       if (!frame) throw new Error(device.label + " の読み込みを待ってから再度お試しください。");

@@ -1878,17 +1878,6 @@ details p {
   background-color: #f5f5f8;
   background-image: radial-gradient(#c5c1d0 0.85px, transparent 1px);
 }
-.board-stage.stage-parked,
-.board-stage.infinite-stage.stage-parked {
-  position: fixed;
-  left: -16000px;
-  top: 0;
-  width: 100vw;
-  height: 100vh;
-  flex: none;
-  pointer-events: none;
-  visibility: hidden;
-}
 .infinite-stage .board-grid {
   position: absolute;
   inset: 0 auto auto 0;

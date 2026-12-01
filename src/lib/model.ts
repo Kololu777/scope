@@ -113,7 +113,9 @@ export type Variant = {
   id: string;
   name: string;
   url: string;
+  viewport?: Size;
   snapshot?: SnapshotMeta;
+  deviceSnapshots?: Record<string, SnapshotMeta>;
   colorScheme?: "light" | "dark";
 };
 export type PageView = { scroll: Point; href: string };

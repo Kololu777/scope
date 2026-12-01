@@ -3,9 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent, ReactNode } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
-import type { Point, Size, Variant } from "../../lib/model";
-
-import { canvasLayout, cardWidth, type Camera } from "../../lib/canvas-layout";
+import type { Point, Size } from "../../lib/model";
+import { cardWidth, surfaceCanvasLayout, type Camera } from "../../lib/canvas-layout";
+import type { CanvasSurface } from "../../lib/surface";
 import { CanvasInk, type CanvasInkProps } from "./CanvasInk";
 import type { FlowEdge } from "../../lib/routes";
 
@@ -14,19 +14,22 @@ export type BoardView = "canvas" | "single";
 function edgeCurve(
   a: Point,
   b: Point,
+  cardWA: number,
+  cardWB: number,
   cardHA: number,
   cardHB: number,
   bidirectional: boolean,
   reverse: boolean,
   fanOffset: number,
 ) {
-  const acx = a.x + cardWidth / 2;
+  const acx = a.x + cardWA / 2;
   const acy = a.y + cardHA / 2;
-  const bcx = b.x + cardWidth / 2;
+  const bcx = b.x + cardWB / 2;
   const bcy = b.y + cardHB / 2;
   const dx = bcx - acx;
   const dy = bcy - acy;
   const avgH = (cardHA + cardHB) / 2;
+  const avgW = (cardWA + cardWB) / 2;
   const sign = reverse ? -1 : 1;
 
   // Vertical hierarchy (top -> bottom or bottom -> top) when cards are clearly on different rows.
@@ -57,7 +60,7 @@ function edgeCurve(
   }
 
   // Same horizontal strip with an intermediate screen between A and B: arch over top / under bottom.
-  if (Math.abs(dy) < avgH * 0.45 && Math.abs(dx) > cardWidth * 1.35) {
+  if (Math.abs(dy) < avgH * 0.45 && Math.abs(dx) > avgW * 1.35) {
     const archOver = dx >= 0;
     const sx = acx + (archOver ? 24 : -24);
     const ex = bcx + (archOver ? -24 : 24);
@@ -79,8 +82,8 @@ function edgeCurve(
 
   const right = dx >= 0;
   const offset = bidirectional ? sign * 28 : 0;
-  const sx = right ? a.x + cardWidth : a.x;
-  const ex = right ? b.x : b.x + cardWidth;
+  const sx = right ? a.x + cardWA : a.x;
+  const ex = right ? b.x : b.x + cardWB;
   const sy = acy + offset + fanOffset * 0.35;
   const ey = bcy + offset;
   const bend = Math.max(48, Math.min(200, Math.abs(ex - sx) * 0.45));
@@ -104,26 +107,32 @@ type Gesture = {
   camera: Camera;
   card?: { id: string; origin: Point };
 };
+
 type Props = {
-  parked?: boolean;
   view: BoardView;
+  layoutMode?: "grid" | "strip";
+  resetCameraKey?: string;
+  draggableCards?: boolean;
   displayScale: number | null;
   onScale: (n: number) => void;
   navHost?: HTMLElement | null;
   ink: CanvasInkProps;
   size: Size;
-  variants: Variant[];
+  surfaces: CanvasSurface[];
+  parkedSurfaces?: CanvasSurface[];
   positions?: Record<string, Point>;
   flowEdges?: FlowEdge[];
-  selected: string;
+  selectedSurfaceKey: string;
   hand: boolean;
   onToggleHand: () => void;
   onPlace: (id: string, at: Point) => void;
-  onSelect: (id: string) => void;
+  onSelect: (surfaceKey: string) => void;
   onBackground: () => void;
-  children: (v: Variant, index: number) => ReactNode;
+  children: (surface: CanvasSurface, index: number, parked: boolean) => ReactNode;
 };
+
 const maxZoom = 4;
+
 function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
   const factor = scale / camera.scale;
   return {
@@ -134,17 +143,20 @@ function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
 }
 
 export function BoardStage({
-  parked = false,
   view,
+  layoutMode = "grid",
+  resetCameraKey,
+  draggableCards = true,
   displayScale,
   onScale,
   navHost,
   ink,
   size,
-  variants,
+  surfaces,
+  parkedSurfaces,
   positions,
   flowEdges = [],
-  selected,
+  selectedSurfaceKey,
   hand,
   onToggleHand,
   onPlace,
@@ -153,24 +165,38 @@ export function BoardStage({
   children,
 }: Props) {
   const free = view === "canvas",
-    single = view === "single";
+    single = view === "single",
+    isStrip = layoutMode === "strip";
+  const selectedSurface = surfaces.find((s) => s.surfaceKey === selectedSurfaceKey) ?? surfaces[0];
+  const singleSize = single && selectedSurface ? selectedSurface.viewport : size;
   const ref = useRef<HTMLDivElement>(null);
+
   useLayoutEffect(() => {
-    if (free || parked) return;
+    if (free) return;
     const el = ref.current?.querySelector<HTMLElement>(".tile .preview-window");
     if (!el) return;
     const measure = () => {
-      if (el.clientWidth > 0) onScale(el.clientWidth / size.width);
+      if (el.clientWidth > 0) onScale(el.clientWidth / singleSize.width);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [view, free, parked, size.width, selected, variants.length, onScale]);
+  }, [view, free, singleSize.width, selectedSurfaceKey, surfaces.length, onScale]);
+
   const [viewport, setViewport] = useState({ width: 1, height: 1, header: 44 });
-  const [manual, setManual] = useViewState<Camera | null>("canvas.camera", null);
+  const [gridManual, setGridManual] = useViewState<Camera | null>("canvas.camera", null);
+  const [stripManual, setStripManual] = useState<Camera | null>(null);
+  const manual = isStrip ? stripManual : gridManual;
+  const setManual = isStrip ? setStripManual : setGridManual;
+
+  useEffect(() => {
+    if (isStrip) setStripManual(null);
+  }, [isStrip, resetCameraKey]);
+
   const [dragCard, setDragCard] = useState<{ id: string; at: Point } | null>(null);
   const gesture = useRef<Gesture | null>(null);
+
   useLayoutEffect(() => {
     if (!free) {
       gesture.current = null;
@@ -189,15 +215,22 @@ export function BoardStage({
     observer.observe(el);
     return () => observer.disconnect();
   }, [free]);
-  const { locations, cardHeight, cardHeights, left, top, width, height } = canvasLayout(
-    variants,
-    positions,
-    size,
-    viewport.header,
-    ink.marks,
-  );
+
+  const { locations, cardHeight, cardHeights, cardWidths, left, top, width, height } =
+    surfaceCanvasLayout(
+      surfaces,
+      isStrip ? undefined : positions,
+      size,
+      viewport.header,
+      isStrip ? [] : ink.marks,
+      layoutMode,
+    );
+
   const livePositions = new Map<string, Point>(
-    variants.map((v, i) => [v.id, dragCard?.id === v.id ? dragCard.at : locations[i]]),
+    surfaces.map((s, i) => [
+      s.surfaceKey,
+      dragCard?.id === s.surfaceKey ? dragCard.at : locations[i],
+    ]),
   );
   const edgeKeys = new Set(flowEdges.map((e) => e.from + "->" + e.to));
   // Spread outgoing anchor points along the source edge ordered by destination X so hub fan-outs stay clean.
@@ -218,6 +251,7 @@ export function BoardStage({
       fanOffsets.set(e.id, -spread / 2 + (spread * idx) / (sorted.length - 1));
     });
   }
+
   let fitLeft = left,
     fitTop = top,
     fitRight = left + width,
@@ -231,6 +265,8 @@ export function BoardStage({
     const geom = edgeCurve(
       a,
       b,
+      cardWidths.get(edge.from) ?? cardWidth,
+      cardWidths.get(edge.to) ?? cardWidth,
       cardHeights.get(edge.from) ?? cardHeight,
       cardHeights.get(edge.to) ?? cardHeight,
       bidirectional,
@@ -247,24 +283,25 @@ export function BoardStage({
   const fitHeight = Math.max(1, fitBottom - fitTop);
   const [paintHost, setPaintHost] = useState<HTMLDivElement | null>(null);
   const penDown = useRef(false);
-  // The zoom control sits in the top-right controls bar beside the annotation switch.
-  const edge = 12,
-    reserved = 0;
+
+  const edge = isStrip ? 24 : 12;
+  const maxFitScale = isStrip ? 1.15 : maxZoom;
   const fit = Math.max(
-    0.001,
+    isStrip ? 0.05 : 0.001,
     Math.min(
-      maxZoom,
+      maxFitScale,
       (viewport.width - edge * 2) / fitWidth,
-      (viewport.height - edge * 2 - reserved) / fitHeight,
+      (viewport.height - edge * 2) / fitHeight,
     ),
   );
   const camera = manual ?? {
     scale: fit,
     x: (viewport.width - fitWidth * fit) / 2 - fitLeft * fit,
-    y: (viewport.height - reserved - fitHeight * fit) / 2 - fitTop * fit,
+    y: (viewport.height - fitHeight * fit) / 2 - fitTop * fit,
   };
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+
   function zoom(factor: number, focus: Point) {
     const old = cameraRef.current;
     const next = zoomAt(
@@ -275,6 +312,7 @@ export function BoardStage({
     cameraRef.current = next;
     setManual(next);
   }
+
   useEffect(() => {
     if (!free) return;
     const el = ref.current!;
@@ -291,13 +329,20 @@ export function BoardStage({
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [free]);
+  }, [free, isStrip]);
 
   function start(e: PointerEvent<HTMLDivElement>) {
     const target = e.target as Element;
     if (target.closest(".canvas-navigation,.popup-menu")) return;
-    const tile = target.closest<HTMLElement>("[data-variant-id]");
-    if (free && !hand && e.button === 0 && ink.enabled && target.closest(".canvas-marks")) {
+    const tile = target.closest<HTMLElement>("[data-surface-key]");
+    if (
+      free &&
+      !isStrip &&
+      !hand &&
+      e.button === 0 &&
+      ink.enabled &&
+      target.closest(".canvas-marks")
+    ) {
       penDown.current = true;
       setManual(camera);
       return;
@@ -307,16 +352,15 @@ export function BoardStage({
     if (!tile && e.button === 0) onBackground();
     if (!free || !e.isPrimary || gesture.current || (e.button !== 0 && e.button !== 1)) return;
     const moveCard = tile && !hand && e.button === 0;
+    if (moveCard && !draggableCards) return;
     if (
       moveCard &&
       (!target.closest(".candidate-head") || target.closest(".card-actions,.candidate-url"))
     )
       return;
-    const id = tile?.dataset.variantId;
-    const card =
-      moveCard && id
-        ? { id, origin: locations[variants.findIndex((v) => v.id === id)] }
-        : undefined;
+    const key = tile?.dataset.surfaceKey;
+    const idx = key ? surfaces.findIndex((s) => s.surfaceKey === key) : -1;
+    const card = moveCard && key && idx >= 0 ? { id: key, origin: locations[idx] } : undefined;
     if (card) onSelect(card.id);
     e.preventDefault();
     e.stopPropagation();
@@ -328,6 +372,7 @@ export function BoardStage({
       card,
     };
   }
+
   function move(e: PointerEvent<HTMLDivElement>, finish = false) {
     const g = gesture.current;
     if (!g || g.pointerId !== e.pointerId) return;
@@ -348,9 +393,10 @@ export function BoardStage({
       setDragCard(null);
     }
   }
+
   const editingId = ink.editing?.id;
   useLayoutEffect(() => {
-    if (!free || !editingId) return;
+    if (!free || isStrip || !editingId) return;
     const m = ink.editing!;
     const at = cameraRef.current;
     const x = (m.start.x + m.end.x) / 2,
@@ -367,24 +413,24 @@ export function BoardStage({
         y: viewport.height / 2 - y * at.scale,
       });
     }
-  }, [free, editingId, viewport.width, viewport.height]);
+  }, [free, isStrip, editingId, viewport.width, viewport.height]);
+
   const center = { x: viewport.width / 2, y: viewport.height / 2 };
   const actionInvScale =
     free && camera.scale < 0.85 ? Math.min(4, Math.max(1, 0.9 / Math.max(0.2, camera.scale))) : 1;
+
   return (
     <div
       className={
         "board-stage" +
-        (parked ? " stage-parked" : "") +
         (free ? " infinite-stage" : displayScale !== null ? " magnified-stage" : "") +
+        (isStrip ? " responsive-canvas-stage" : "") +
         (free && hand ? " hand-active" : "")
       }
       ref={ref}
-      aria-hidden={parked || undefined}
-      inert={parked || undefined}
       data-scope-component="BoardStage"
-      data-scope-source="src/BoardStage.tsx"
-      aria-label={free && !parked ? "無限キャンバス" : undefined}
+      data-scope-source="src/components/board/BoardStage.tsx"
+      aria-label={free ? (isStrip ? "レスポンシブ同時チェック" : "無限キャンバス") : undefined}
       onPointerDownCapture={start}
       onPointerMove={(e) => move(e)}
       onPointerUp={(e) => move(e, true)}
@@ -414,19 +460,23 @@ export function BoardStage({
       <div
         className={
           "board-grid " +
-          (!free && size.height > size.width && displayScale === null ? "portrait-fit " : "") +
-          (single || variants.length === 1 ? "single " : "") +
-          ((single || variants.length <= 4) && (free || displayScale === null) ? "fit" : "")
+          (!free && singleSize.height > singleSize.width && displayScale === null
+            ? "portrait-fit "
+            : "") +
+          (single || surfaces.length === 1 ? "single " : "") +
+          ((single || surfaces.length <= 4 || isStrip) && (free || displayScale === null)
+            ? "fit"
+            : "")
         }
         style={
           {
-            "--ratio": size.width / size.height,
-            "--portrait-wide-cols": single ? 1 : Math.min(4, variants.length),
-            "--portrait-narrow-cols": single ? 1 : Math.min(2, variants.length),
-            "--portrait-narrow-rows": single ? 1 : Math.min(2, Math.ceil(variants.length / 2)),
+            "--ratio": singleSize.width / singleSize.height,
+            "--portrait-wide-cols": single ? 1 : Math.min(4, surfaces.length),
+            "--portrait-narrow-cols": single ? 1 : Math.min(2, surfaces.length),
+            "--portrait-narrow-rows": single ? 1 : Math.min(2, Math.ceil(surfaces.length / 2)),
             "--tile-width":
-              displayScale !== null ? size.width * displayScale + 2 + "px" : undefined,
-            "--rows": single ? 1 : Math.ceil(variants.length / 2),
+              displayScale !== null ? singleSize.width * displayScale + 2 + "px" : undefined,
+            "--rows": single ? 1 : Math.ceil(surfaces.length / 2),
             "--action-inv-scale": actionInvScale > 1 ? String(actionInvScale) : undefined,
             transform: free
               ? "translate(" + camera.x + "px," + camera.y + "px) scale(" + camera.scale + ")"
@@ -434,24 +484,49 @@ export function BoardStage({
           } as CSSProperties
         }
       >
-        {variants.map((v, i) => {
-          const at = dragCard?.id === v.id ? dragCard.at : locations[i];
-          return (
-            <div
-              key={v.id}
-              className={single && selected !== v.id ? "parked" : "tile"}
-              data-variant-id={v.id}
-              style={
-                free
-                  ? { left: at.x, top: at.y, width: cardWidth, zIndex: selected === v.id ? 1 : 0 }
-                  : undefined
-              }
-            >
-              {children(v, i)}
-            </div>
-          );
-        })}
-        {free && flowEdges.length > 0 && (
+        {[
+          // Keep parked surfaces first so normal candidate iframes never shift DOM index
+          // (and never reload their live state) when toggling responsive expansion.
+          ...(parkedSurfaces ?? []).map((surface, i) => ({
+            surface,
+            index: i,
+            parked: true,
+            isSelected: false,
+            at: undefined as Point | undefined,
+          })),
+          ...surfaces.map((surface, i) => {
+            const isSelected = selectedSurfaceKey === surface.surfaceKey;
+            return {
+              surface,
+              index: i,
+              parked: single && !isSelected,
+              isSelected,
+              at: dragCard?.id === surface.surfaceKey ? dragCard.at : locations[i],
+            };
+          }),
+        ].map(({ surface, index, parked, isSelected, at }) => (
+          <div
+            key={surface.surfaceKey}
+            className={parked ? "parked" : "tile"}
+            aria-hidden={parked || undefined}
+            data-surface-key={surface.surfaceKey}
+            data-variant-id={surface.variantId}
+            data-responsive-device={surface.deviceId}
+            style={
+              !parked && free && at
+                ? {
+                    left: at.x,
+                    top: at.y,
+                    width: surface.cardWidth,
+                    zIndex: isSelected ? 1 : 0,
+                  }
+                : undefined
+            }
+          >
+            {children(surface, index, parked)}
+          </div>
+        ))}
+        {free && !isStrip && flowEdges.length > 0 && (
           <svg className="flow-links-layer" aria-label="画面間の遷移線">
             <defs>
               <marker
@@ -475,6 +550,8 @@ export function BoardStage({
               const geom = edgeCurve(
                 a,
                 b,
+                cardWidths.get(edge.from) ?? cardWidth,
+                cardWidths.get(edge.to) ?? cardWidth,
                 cardHeights.get(edge.from) ?? cardHeight,
                 cardHeights.get(edge.to) ?? cardHeight,
                 bidirectional,
@@ -513,14 +590,14 @@ export function BoardStage({
           </svg>
         )}
       </div>
-      {free && (
+      {free && !isStrip && (
         <div
           className={"canvas-marks" + (ink.tool === "select" ? " selectable" : "")}
           ref={setPaintHost}
         />
       )}
-      {!parked &&
-        free &&
+      {free &&
+        !isStrip &&
         ink.enabled &&
         !hand &&
         paintHost &&
@@ -532,8 +609,7 @@ export function BoardStage({
             host={paintHost}
           />
         )}
-      {!parked &&
-        free &&
+      {free &&
         navHost &&
         createPortal(
           <div className="canvas-navigation" role="group" aria-label="キャンバス操作">
@@ -566,7 +642,7 @@ export function BoardStage({
             <button
               className="fit-canvas"
               aria-label="全体表示"
-              title="すべての候補を画面に収める"
+              title={isStrip ? "すべての端末を画面に収める" : "すべての候補を画面に収める"}
               onClick={() => setManual(null)}
             >
               <Scan size={14} />

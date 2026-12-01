@@ -231,6 +231,11 @@ export function createAgentBridge(options = {}) {
           if (Array.isArray(variants)) {
             for (const v of variants) {
               if (typeof v?.snapshot?.id === "string") keep.add(v.snapshot.id);
+              if (v?.deviceSnapshots && typeof v.deviceSnapshots === "object") {
+                for (const snap of Object.values(v.deviceSnapshots)) {
+                  if (typeof snap?.id === "string") keep.add(snap.id);
+                }
+              }
             }
           }
         } catch {

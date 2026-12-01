@@ -67,7 +67,9 @@ export type BoardOp =
   | {
       type: "patchVariant";
       id: string;
-      patch: Partial<Pick<Variant, "name" | "url" | "colorScheme" | "snapshot">>;
+      patch: Partial<
+        Pick<Variant, "name" | "url" | "colorScheme" | "viewport" | "snapshot" | "deviceSnapshots">
+      >;
     }
   | {
       type: "upsertVariant";

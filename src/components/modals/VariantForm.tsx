@@ -337,6 +337,7 @@ export function VariantForm({
                     id: crypto.randomUUID(),
                     name: item.name,
                     url: item.url,
+                    viewport: { width: item.snapshot.width, height: item.snapshot.height },
                     colorScheme: item.snapshot.colorScheme,
                     snapshot: item.snapshot,
                   })),

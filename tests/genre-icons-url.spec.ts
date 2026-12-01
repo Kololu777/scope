@@ -26,7 +26,7 @@ test("square genre tiles accept user, agent and project icons, persist and reset
   await page.reload();
   await expect(tile).toHaveText("🎧");
   await selector.click();
-  await expect(page.locator(".entry-genre-icon")).toHaveCount(3);
+  await expect(page.locator(".entry-genre-icon")).toHaveCount(2);
   await edit.click();
   await dialog.getByRole("button", { name: "Agent 用 JSON" }).click();
   const definition = dialog.getByRole("textbox", { name: /アイコン定義/ });

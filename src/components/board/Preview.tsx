@@ -26,6 +26,7 @@ import type { ComponentProps } from "react";
 import type { DiagnosticItem, InspectCapability, PageView, Size, Variant } from "../../lib/model";
 
 type Props = Omit<ComponentProps<typeof Overlay>, "variant" | "size"> & {
+  surfaceKey?: string;
   variant: Variant;
   size: Size;
   letter: string;
@@ -61,7 +62,7 @@ export function Preview(p: Props) {
     frame = useRef<HTMLIFrameElement | null>(null);
   const [width, setWidth] = useState(0),
     [epoch, reloaded] = useState(0),
-    [menu, setMenu] = useViewState("preview.menu." + p.variant.id, false);
+    [menu, setMenu] = useViewState("preview.menu." + (p.surfaceKey ?? p.variant.id), false);
   useEffect(() => {
     reloaded(0);
   }, [p.variant.url]);
@@ -258,7 +259,7 @@ export function Preview(p: Props) {
   return (
     <article
       data-scope-component="Preview"
-      data-scope-source="src/Preview.tsx"
+      data-scope-source="src/components/board/Preview.tsx"
       className={"candidate " + (p.selectedCard ? "is-selected" : "")}
       aria-label={"候補 " + p.letter + " " + p.variant.name}
       onPointerDownCapture={p.onActivate}

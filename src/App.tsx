@@ -36,17 +36,26 @@ import {
 } from "lucide-react";
 import { DrawingTools } from "./components/board/DrawingTools";
 import { Inspector } from "./components/board/Inspector";
-import { ResponsiveCanvas } from "./components/board/ResponsiveCanvas";
 import { autoFlowLayout, detectFlowEdgesAsync, flowPositions, type FlowEdge } from "./lib/routes";
 import {
   deviceCatalog,
   resolveActiveDevices,
   resolveDefaultDeviceIds,
   matchesDevice,
-  matchesOwnedDevice,
   sameSize,
   saveDefaultDevices,
 } from "./lib/responsive";
+import {
+  buildNormalSurfaces,
+  buildResponsiveSurfaces,
+  diagnosticBelongsToSurface,
+  markBelongsToSurface,
+  mergeSurfaceDiagnostics,
+  resolveSurfaceSnapshot,
+  resolveVariantViewport,
+  responsiveSurfaceKey,
+  type CanvasSurface,
+} from "./lib/surface";
 import {
   statusOf,
   isOuterMark,
@@ -226,10 +235,7 @@ function BoardApp({
     [rawTab, setTab] = useViewState<"notes" | "diagnostics">("tab", "notes"),
     [inspectMode, setInspectMode] = useState(false);
   const tab: "notes" | "diagnostics" = rawTab === "diagnostics" ? "diagnostics" : "notes";
-  const [inspectCapByVariant, setInspectCapByVariant] = useState<Record<string, InspectCapability>>(
-    {},
-  );
-  const [inspectCapByDevice, setInspectCapByDevice] = useState<Record<string, InspectCapability>>(
+  const [inspectCapBySurface, setInspectCapBySurface] = useState<Record<string, InspectCapability>>(
     {},
   );
   const [view, setView] = useViewState<BoardView>(
@@ -307,8 +313,7 @@ function BoardApp({
   const selectedMark = visibleMarks.find(
     (m) => m.id === markId && (m.variant === null || m.variant === current.id),
   );
-  const [views, setViews] = useState<Record<string, PageView>>({}),
-    [responsiveViews, setResponsiveViews] = useState<Record<string, PageView>>({}),
+  const [viewsBySurface, setViewsBySurface] = useState<Record<string, PageView>>({}),
     [activeDevice, setActiveDevice] = useState<string>(catalogDevices[0].id),
     [measure, setMeasure] = useViewState<{
       id: string;
@@ -322,6 +327,21 @@ function BoardApp({
   const resolvedActiveDevice = activeResponsiveDevices.some((d) => d.id === activeDevice)
     ? activeDevice
     : activeResponsiveDevices[0].id;
+  const normalSurfaces = useMemo(
+    () => buildNormalSurfaces(board.variants, config.viewport, letter),
+    [board.variants, config.viewport],
+  );
+  const surfaces = useMemo(
+    () =>
+      isResponsiveCanvas
+        ? buildResponsiveSurfaces(current, activeResponsiveDevices)
+        : normalSurfaces,
+    [isResponsiveCanvas, current, activeResponsiveDevices, normalSurfaces],
+  );
+  const selectedSurfaceKey = isResponsiveCanvas
+    ? responsiveSurfaceKey(current.id, resolvedActiveDevice)
+    : current.id;
+  const activeSurface = surfaces.find((s) => s.surfaceKey === selectedSurfaceKey) ?? surfaces[0];
   const [inspector, setInspector] = useViewState("inspector", true),
     [color, setColor] = useViewState("color", colors[0]);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
@@ -397,22 +417,15 @@ function BoardApp({
   }
   const activeInspectCap: InspectCapability = useMemo(() => {
     if (isResponsiveCanvas) {
-      const preferred = inspectCapByDevice[resolvedActiveDevice];
+      const preferred = inspectCapBySurface[selectedSurfaceKey];
       if (preferred?.state === "ready") return preferred;
-      const anyReady = activeResponsiveDevices
-        .map((d) => inspectCapByDevice[d.id])
+      const anyReady = surfaces
+        .map((s) => inspectCapBySurface[s.surfaceKey])
         .find((c) => c?.state === "ready");
       return anyReady ?? preferred ?? { state: "loading", source: null };
     }
-    return inspectCapByVariant[current.id] ?? { state: "loading", source: null };
-  }, [
-    isResponsiveCanvas,
-    inspectCapByDevice,
-    resolvedActiveDevice,
-    activeResponsiveDevices,
-    inspectCapByVariant,
-    current.id,
-  ]);
+    return inspectCapBySurface[current.id] ?? { state: "loading", source: null };
+  }, [isResponsiveCanvas, inspectCapBySurface, selectedSurfaceKey, surfaces, current.id]);
   const canInspect = !anchoredMark && activeInspectCap.state === "ready";
   // TLA+ NormalizeTool invariant: never stay armed in inspectMode when disabled or inactive.
   useEffect(() => {
@@ -420,18 +433,11 @@ function BoardApp({
       setInspectMode(false);
     }
   }, [inspectMode, annotate, anchoredMark, activeInspectCap.state]);
-  const updateVariantInspectCap = useCallback((id: string, cap: InspectCapability) => {
-    setInspectCapByVariant((prev) =>
-      prev[id]?.state === cap.state && prev[id]?.source === cap.source
+  const updateSurfaceInspectCap = useCallback((surfaceKey: string, cap: InspectCapability) => {
+    setInspectCapBySurface((prev) =>
+      prev[surfaceKey]?.state === cap.state && prev[surfaceKey]?.source === cap.source
         ? prev
-        : { ...prev, [id]: cap },
-    );
-  }, []);
-  const updateDeviceInspectCap = useCallback((deviceId: string, cap: InspectCapability) => {
-    setInspectCapByDevice((prev) =>
-      prev[deviceId]?.state === cap.state && prev[deviceId]?.source === cap.source
-        ? prev
-        : { ...prev, [deviceId]: cap },
+        : { ...prev, [surfaceKey]: cap },
     );
   }, []);
   const inspectShortcut = config.shortcuts.inspect
@@ -560,22 +566,18 @@ function BoardApp({
     }
     setSelected(id);
   }
-  async function inspect(
-    id: string,
-    p: Point,
-    customFrame?: HTMLIFrameElement,
-    customSize?: Size,
-    deviceId?: string,
-  ) {
-    activate(id);
+  async function inspect(surface: CanvasSurface, p: Point) {
+    activate(surface.variantId);
+    if (surface.deviceId) setActiveDevice(surface.deviceId);
     const token = ++measureToken.current;
     setMeasure(null);
     setLayoutError("");
-    const variant = rawBoardRef.current.variants.find((v) => v.id === id);
-    const targetSize = customSize ?? config.viewport;
-    if (variant?.snapshot && (!customSize || sameSize(variant.snapshot, customSize))) {
-      const snap = variant.snapshot;
-      const startUrl = variant.url;
+    const variant = rawBoardRef.current.variants.find((v) => v.id === surface.variantId);
+    if (!variant) return;
+    const targetSize = surface.viewport;
+    const snap = surface.snapshot;
+    const startUrl = variant.url;
+    if (snap) {
       const snapView: PageView = {
         href: snap.url || new URL(variant.url, location.href).href,
         scroll: snap.scroll ?? { x: 0, y: 0 },
@@ -585,18 +587,21 @@ function BoardApp({
           x: p.x * snap.width,
           y: p.y * snap.height,
         });
-        const latest = rawBoardRef.current.variants.find((v) => v.id === id);
+        const latest = rawBoardRef.current.variants.find((v) => v.id === surface.variantId);
+        const latestSnap = latest
+          ? resolveSurfaceSnapshot(latest, targetSize, surface.deviceId)
+          : undefined;
         if (
           token === measureToken.current &&
           latest &&
-          latest.snapshot?.id === snap.id &&
+          latestSnap?.id === snap.id &&
           latest.url === startUrl
         ) {
           if (m)
             setMeasure({
-              id,
+              id: surface.variantId,
               value: m,
-              deviceId,
+              deviceId: surface.deviceId,
               size: { width: snap.width, height: snap.height },
               view: snapView,
               surface: "snapshot",
@@ -609,9 +614,8 @@ function BoardApp({
       }
       return;
     }
-    const frame = customFrame ?? frames.current.get(id);
-    if (!frame || !variant) return;
-    const startUrl = variant.url;
+    const frame = frames.current.get(surface.surfaceKey);
+    if (!frame) return;
     try {
       const [m, liveView] = await Promise.all([
         inspectAt(frame, {
@@ -620,24 +624,22 @@ function BoardApp({
         }),
         readView(frame).catch(
           () =>
-            (deviceId ? responsiveViews[deviceId] : views[id]) ?? {
+            viewsBySurface[surface.surfaceKey] ?? {
               ...emptyView,
               href: new URL(variant.url, location.href).href,
             },
         ),
       ]);
-      const latest = rawBoardRef.current.variants.find((v) => v.id === id);
-      if (
-        token === measureToken.current &&
-        latest &&
-        (!latest.snapshot || (!!customSize && !sameSize(latest.snapshot, customSize))) &&
-        latest.url === startUrl
-      ) {
+      const latest = rawBoardRef.current.variants.find((v) => v.id === surface.variantId);
+      const latestSnap = latest
+        ? resolveSurfaceSnapshot(latest, targetSize, surface.deviceId)
+        : undefined;
+      if (token === measureToken.current && latest && !latestSnap && latest.url === startUrl) {
         if (m)
           setMeasure({
-            id,
+            id: surface.variantId,
             value: m,
-            deviceId,
+            deviceId: surface.deviceId,
             size: targetSize,
             view: liveView,
             surface: "live",
@@ -650,33 +652,31 @@ function BoardApp({
     }
   }
   function create(
-    id: string | null,
+    surface: CanvasSurface | null,
     kind: Kind,
     a: Point,
     b: Point,
-    surface?: "canvas",
-    customViewport?: Size,
-    customFrame?: HTMLIFrameElement,
-    customView?: PageView,
-    deviceId?: string,
+    canvasSurface?: "canvas",
   ) {
     if (adding && anchoredMark) {
       const shape = shapeKinds.find((k) => k === kind);
       const sameSurface =
-        surface === "canvas"
+        canvasSurface === "canvas"
           ? anchoredMark.surface === "canvas"
-          : anchoredMark.surface !== "canvas" && anchoredMark.variant === id;
+          : surface
+            ? markBelongsToSurface(anchoredMark, surface, activeResponsiveDevices, config.viewport)
+            : anchoredMark.surface !== "canvas" && anchoredMark.variant === null;
       if (!shape || !sameSurface) return;
       let start = a,
         end = b;
-      if (surface !== "canvas") {
+      if (canvasSurface !== "canvas") {
         // Preview overlays report the current view. Extra figures share the first figure's units.
-        const size =
-          id === null
-            ? { width: window.innerWidth, height: window.innerHeight }
-            : (customViewport ?? config.viewport);
-        const shown =
-          id === null ? pageView(window) : ((customViewport ? customView : views[id]) ?? emptyView);
+        const size = surface
+          ? surface.viewport
+          : { width: window.innerWidth, height: window.innerHeight };
+        const shown = surface
+          ? (viewsBySurface[surface.surfaceKey] ?? emptyView)
+          : pageView(window);
         start = toMarkSpace(anchoredMark, a, shown, size);
         end = toMarkSpace(anchoredMark, b, shown, size);
       }
@@ -693,31 +693,32 @@ function BoardApp({
       );
       return;
     }
-    if (id !== null) activate(id);
+    if (surface) {
+      activate(surface.variantId);
+      if (surface.deviceId) setActiveDevice(surface.deviceId);
+    }
     setTool("select");
     setMarkId(null);
-    const targetViewport = customViewport ?? config.viewport;
     const mark: Mark = {
       id: crypto.randomUUID(),
       num: Math.max(0, ...board.marks.map((m) => m.num)) + 1,
-      variant: id,
-      viewport: id !== null ? targetViewport : undefined,
-      deviceId,
-      surface,
+      variant: surface ? surface.variantId : null,
+      viewport: surface ? surface.viewport : undefined,
+      deviceId: surface?.deviceId,
+      surface: canvasSurface,
       kind,
       start: a,
       end: b,
       color,
       body: "",
       view:
-        surface === "canvas"
+        canvasSurface === "canvas"
           ? undefined
-          : id === null
+          : !surface
             ? pageView(window)
-            : (customView ??
-              views[id] ?? {
+            : (viewsBySurface[surface.surfaceKey] ?? {
                 ...emptyView,
-                href: new URL(board.variants.find((v) => v.id === id)!.url, location.href).href,
+                href: new URL(surface.variant.url, location.href).href,
               }),
     };
     if (isOuterMark(mark)) {
@@ -728,12 +729,11 @@ function BoardApp({
     }
     const initialDrawKind = shapeKinds.find((k) => k === kind);
     setModal({ type: "mark", mark, existing: false, adding: initialDrawKind });
-    if (id === null) return;
-    const variantObj = board.variants.find((v) => v.id === id);
-    if (variantObj?.snapshot) {
-      void inspectSnapshotAt(variantObj.snapshot, {
-        x: a.x * variantObj.snapshot.width,
-        y: a.y * variantObj.snapshot.height,
+    if (!surface) return;
+    if (surface.snapshot) {
+      void inspectSnapshotAt(surface.snapshot, {
+        x: a.x * surface.snapshot.width,
+        y: a.y * surface.snapshot.height,
       })
         .then((target) =>
           setModal((old) =>
@@ -745,11 +745,11 @@ function BoardApp({
         .catch(() => {});
       return;
     }
-    const frame = customFrame ?? frames.current.get(id);
+    const frame = frames.current.get(surface.surfaceKey);
     if (!frame) return;
     // Reading DOM context is optional. Annotation works while a bridge is absent.
     void Promise.allSettled([
-      inspectAt(frame, { x: a.x * targetViewport.width, y: a.y * targetViewport.height }),
+      inspectAt(frame, { x: a.x * surface.viewport.width, y: a.y * surface.viewport.height }),
       readView(frame),
     ]).then(([target, view]) =>
       setModal((old) =>
@@ -767,30 +767,28 @@ function BoardApp({
     );
   }
   function connectMark(
-    id: string | null,
+    surface: CanvasSurface | null,
     fromPart: number,
     tip: Point,
     toPart: number | null,
     box?: { start: Point; end: Point },
     boxKind: "rectangle" | "ellipse" = "rectangle",
-    surface?: "canvas",
-    customViewport?: Size,
-    customView?: PageView,
+    canvasSurface?: "canvas",
   ) {
     if (!anchoredMark) return;
     const sameSurface =
-      surface === "canvas"
+      canvasSurface === "canvas"
         ? anchoredMark.surface === "canvas"
-        : anchoredMark.surface !== "canvas" && anchoredMark.variant === id;
+        : surface
+          ? markBelongsToSurface(anchoredMark, surface, activeResponsiveDevices, config.viewport)
+          : anchoredMark.surface !== "canvas" && anchoredMark.variant === null;
     if (!sameSurface) return;
     const toSpace = (pt: Point) => {
-      if (surface === "canvas") return pt;
-      const size =
-        id === null
-          ? { width: window.innerWidth, height: window.innerHeight }
-          : (customViewport ?? config.viewport);
-      const shown =
-        id === null ? pageView(window) : ((customViewport ? customView : views[id]) ?? emptyView);
+      if (canvasSurface === "canvas") return pt;
+      const size = surface
+        ? surface.viewport
+        : { width: window.innerWidth, height: window.innerHeight };
+      const shown = surface ? (viewsBySurface[surface.surfaceKey] ?? emptyView) : pageView(window);
       return toMarkSpace(anchoredMark, pt, shown, size);
     };
     setModal((old) => {
@@ -859,7 +857,8 @@ function BoardApp({
   function refreshMovedTarget(mark: Mark, newStart: Point, forModal: boolean) {
     if (mark.variant === null || mark.surface === "canvas") return;
     const variant = rawBoardRef.current.variants.find((v) => v.id === mark.variant);
-    const vp = mark.viewport ?? config.viewport;
+    if (!variant) return;
+    const vp = mark.viewport ?? resolveVariantViewport(variant, config.viewport);
     const px = { x: newStart.x * vp.width, y: newStart.y * vp.height };
     const applyResolved = (resolved: Measure | null) => {
       const nextTarget = resolved ?? undefined;
@@ -887,15 +886,20 @@ function BoardApp({
         }
       }
     };
-    if (variant?.snapshot && sameSize(variant.snapshot, vp)) {
-      void inspectSnapshotAt(variant.snapshot, px)
+    const snap = resolveSurfaceSnapshot(variant, vp, mark.deviceId);
+    if (snap && sameSize(snap, vp)) {
+      void inspectSnapshotAt(snap, px)
         .then(applyResolved)
         .catch(() => {});
       return;
     }
-    const frame =
-      (mark.deviceId ? responsiveFrames.current.get(mark.deviceId) : undefined) ??
-      frames.current.get(mark.variant);
+    const responsiveFrame = mark.deviceId
+      ? (frames.current.get(responsiveSurfaceKey(mark.variant, mark.deviceId)) ??
+        responsiveFrames.current.get(mark.deviceId))
+      : undefined;
+    const normalViewport = resolveVariantViewport(variant, config.viewport);
+    const normalFrame = sameSize(normalViewport, vp) ? frames.current.get(mark.variant) : undefined;
+    const frame = responsiveFrame ?? normalFrame;
     if (!frame) return;
     void inspectAt(frame, px)
       .then(applyResolved)
@@ -1001,15 +1005,30 @@ function BoardApp({
   const editingCanvas =
     modal?.type === "mark" && modal.mark.surface === "canvas" ? modal.mark : null;
   function editMark(mark: Mark) {
-    if (mark.variant !== null) activate(mark.variant);
-    if (isResponsiveCanvas && mark.variant !== null) {
-      const targetDevice =
-        (mark.deviceId ? catalogDevices.find((d) => d.id === mark.deviceId) : undefined) ??
-        catalogDevices.find((d) => matchesDevice(mark, d, config.viewport));
-      if (targetDevice) {
-        setActiveDevice(targetDevice.id);
-        if (!activeResponsiveIds.includes(targetDevice.id)) {
-          toggleResponsiveDevice(targetDevice.id);
+    if (mark.variant !== null) {
+      activate(mark.variant);
+      const targetVariant = board.variants.find((v) => v.id === mark.variant);
+      const normalViewport = targetVariant
+        ? resolveVariantViewport(targetVariant, config.viewport)
+        : config.viewport;
+      const needsResponsiveSwitch =
+        !isResponsiveCanvas &&
+        Boolean(mark.deviceId) &&
+        Boolean(mark.viewport) &&
+        !sameSize(mark.viewport, normalViewport);
+      if (needsResponsiveSwitch) {
+        setResponsiveCanvas(true);
+        showView("canvas");
+      }
+      if (isResponsiveCanvas || needsResponsiveSwitch) {
+        const targetDevice =
+          (mark.deviceId ? catalogDevices.find((d) => d.id === mark.deviceId) : undefined) ??
+          catalogDevices.find((d) => matchesDevice(mark, d, config.viewport));
+        if (targetDevice) {
+          setActiveDevice(targetDevice.id);
+          if (!activeResponsiveIds.includes(targetDevice.id)) {
+            toggleResponsiveDevice(targetDevice.id);
+          }
         }
       }
     }
@@ -1028,16 +1047,20 @@ function BoardApp({
     });
   }
   const activeMeasure = measure?.id === current.id ? measure.value : null;
-  const viewChange = (id: string, v: PageView) =>
-    setViews((old) => {
-      const prev = old[id];
+  const viewChange = (surface: CanvasSurface, v: PageView) =>
+    setViewsBySurface((old) => {
+      const prev = old[surface.surfaceKey];
       if (prev?.href === v.href && prev.scroll.x === v.scroll.x && prev.scroll.y === v.scroll.y) {
         return old;
       }
       if (prev && prev.href !== v.href) {
-        setMeasure((cur) => (cur?.id === id && !cur.deviceId ? null : cur));
+        setMeasure((cur) =>
+          cur?.id === surface.variantId && (cur.deviceId ?? undefined) === surface.deviceId
+            ? null
+            : cur,
+        );
       }
-      return { ...old, [id]: v };
+      return { ...old, [surface.surfaceKey]: v };
     });
   function updateVariant(v: Variant) {
     const opened = modal?.type === "variant" ? modal.variant : null;
@@ -1142,18 +1165,14 @@ function BoardApp({
     const targetViewport =
       (ownsMeasure ? measure.size : undefined) ??
       measuredDevice?.size ??
-      (current.snapshot
-        ? { width: current.snapshot.width, height: current.snapshot.height }
-        : config.viewport);
+      resolveVariantViewport(current, config.viewport);
     const deviceId = measuredDeviceId ?? measuredDevice?.id;
-    const targetView =
-      (ownsMeasure ? measure.view : undefined) ??
-      (deviceId
-        ? (responsiveViews[deviceId] ?? {
-            ...emptyView,
-            href: new URL(current.url, location.href).href,
-          })
-        : views[current.id]);
+    const targetSurfaceKey = deviceId ? responsiveSurfaceKey(current.id, deviceId) : current.id;
+    const targetView = (ownsMeasure ? measure.view : undefined) ??
+      viewsBySurface[targetSurfaceKey] ?? {
+        ...emptyView,
+        href: new URL(current.url, location.href).href,
+      };
     const mark: Mark = {
       id: crypto.randomUUID(),
       num: Math.max(0, ...board.marks.map((n) => n.num)) + 1,
@@ -1178,26 +1197,31 @@ function BoardApp({
       adding: shapeKinds.find((k) => k === mark.kind),
     });
   }
-  async function snapshotVariant(v: Variant, customViewport?: Size, customView?: PageView) {
+  async function snapshotVariant(surface: CanvasSurface) {
     if (snapshottingId) return;
-    setSnapshottingId(v.id);
+    setSnapshottingId(surface.surfaceKey);
+    const v = surface.variant;
+    const currentSnap = surface.snapshot;
     try {
-      const liveView = customView ?? views[v.id];
-      const savedSteps = v.snapshot?.steps?.length ? v.snapshot.steps : undefined;
+      const liveView = viewsBySurface[surface.surfaceKey];
+      const savedSteps = currentSnap?.steps?.length
+        ? currentSnap.steps
+        : v.snapshot?.steps?.length
+          ? v.snapshot.steps
+          : undefined;
       const targetUrl =
-        (savedSteps ? v.snapshot?.startUrl || v.url : undefined) ||
+        (savedSteps ? currentSnap?.startUrl || v.snapshot?.startUrl || v.url : undefined) ||
         liveView?.href ||
-        v.snapshot?.url ||
+        currentSnap?.url ||
         v.url;
       const resolved = new URL(targetUrl, location.href).href;
-      const targetViewport =
-        customViewport ??
-        (v.snapshot ? { width: v.snapshot.width, height: v.snapshot.height } : config.viewport);
-      const targetColorScheme = v.colorScheme ?? v.snapshot?.colorScheme;
+      const targetViewport = surface.viewport;
+      const targetColorScheme =
+        v.colorScheme ?? currentSnap?.colorScheme ?? v.snapshot?.colorScheme;
       const res = await pwCreateSnapshot({
         url: resolved,
         viewport: targetViewport,
-        scroll: liveView?.scroll ?? v.snapshot?.scroll,
+        scroll: liveView?.scroll ?? currentSnap?.scroll,
         colorScheme: targetColorScheme,
         steps: savedSteps,
       });
@@ -1215,20 +1239,50 @@ function BoardApp({
         return;
       }
       measureToken.current++;
-      setMeasure((cur) => (cur?.id === v.id ? null : cur));
+      setMeasure((cur) =>
+        cur?.id === v.id && (cur.deviceId ?? undefined) === surface.deviceId ? null : cur,
+      );
+      const nextVariant: Variant = surface.deviceId
+        ? {
+            ...prev,
+            colorScheme: targetColorScheme,
+            deviceSnapshots: {
+              ...prev.deviceSnapshots,
+              [surface.deviceId]: res.meta,
+            },
+          }
+        : {
+            ...prev,
+            colorScheme: targetColorScheme,
+            snapshot: res.meta,
+          };
       dispatch(
         {
           type: "upsertVariant",
           updateOnly: true,
-          variant: {
-            ...prev,
-            colorScheme: targetColorScheme,
-            snapshot: res.meta,
-          },
+          variant: nextVariant,
         },
         { type: "upsertVariant", updateOnly: true, variant: prev },
       );
-      setVariantDiagnostics(v.id, res.diagnostics);
+      const snapView: PageView = {
+        href: res.meta.url || resolved,
+        scroll: res.meta.scroll ?? { x: 0, y: 0 },
+      };
+      const tagged = res.diagnostics.map((d) => ({
+        ...d,
+        deviceId: surface.deviceId,
+        viewport: { width: res.meta.width, height: res.meta.height },
+        view: snapView,
+        variantId: v.id,
+      }));
+      setVariantDiagnostics(
+        v.id,
+        mergeSurfaceDiagnostics(
+          snapshotDiagnosticsRef.current[v.id] ?? [],
+          tagged,
+          surface.deviceId,
+        ),
+      );
       notify(
         `静止画＋DOM マップを更新しました${res.diagnostics.length ? `（診断 ${res.diagnostics.length} 件）` : ""}`,
       );
@@ -1238,53 +1292,61 @@ function BoardApp({
       setSnapshottingId(null);
     }
   }
-  function revertVariantToLive(v: Variant) {
-    if (!v.snapshot) return;
-    const prev = rawBoardRef.current.variants.find((item) => item.id === v.id);
+  function revertVariantToLive(surface: CanvasSurface) {
+    if (!surface.snapshot) return;
+    const prev = rawBoardRef.current.variants.find((item) => item.id === surface.variantId);
     if (!prev) return;
     measureToken.current++;
-    setMeasure((cur) => (cur?.id === v.id ? null : cur));
+    setMeasure((cur) =>
+      cur?.id === surface.variantId && (cur.deviceId ?? undefined) === surface.deviceId
+        ? null
+        : cur,
+    );
     const next: Variant = { ...prev };
-    delete next.snapshot;
+    if (surface.deviceId) {
+      if (prev.deviceSnapshots?.[surface.deviceId]) {
+        const nextDevices = { ...prev.deviceSnapshots };
+        delete nextDevices[surface.deviceId];
+        next.deviceSnapshots = Object.keys(nextDevices).length ? nextDevices : undefined;
+      }
+      if (prev.snapshot && sameSize(prev.snapshot, surface.viewport)) {
+        delete next.snapshot;
+      }
+    } else {
+      delete next.snapshot;
+    }
     dispatch(
       { type: "upsertVariant", updateOnly: true, variant: next },
       { type: "upsertVariant", updateOnly: true, variant: prev },
     );
     notify("ライブ表示に戻しました");
   }
-  async function runDiagnostics(
-    v: Variant,
-    customViewport?: Size,
-    customView?: PageView,
-    deviceId?: string,
-  ) {
+  async function runDiagnostics(surface: CanvasSurface) {
     if (diagnosingId) return;
+    const v = surface.variant;
     activate(v.id);
+    if (surface.deviceId) setActiveDevice(surface.deviceId);
     setTab("diagnostics");
     setInspector(true);
     setDiagnosingId(v.id);
     const startUrl = v.url;
     try {
-      const useSnapshotRecipe = !customViewport && Boolean(v.snapshot);
-      const effectiveViewport =
-        customViewport ??
-        (v.snapshot ? { width: v.snapshot.width, height: v.snapshot.height } : config.viewport);
-      const liveView = customView ?? views[v.id];
-      const savedSteps =
-        useSnapshotRecipe && v.snapshot?.steps?.length ? v.snapshot.steps : undefined;
+      const currentSnap = surface.snapshot;
+      const effectiveViewport = surface.viewport;
+      const liveView = viewsBySurface[surface.surfaceKey];
+      const savedSteps = currentSnap?.steps?.length ? currentSnap.steps : undefined;
       const targetUrl =
-        (savedSteps ? v.snapshot?.startUrl || v.url : undefined) ||
+        (savedSteps ? currentSnap?.startUrl || v.url : undefined) ||
         liveView?.href ||
-        (useSnapshotRecipe ? v.snapshot?.url : undefined) ||
+        currentSnap?.url ||
         v.url;
       const resolved = new URL(targetUrl, location.href).href;
-      const effectiveScroll =
-        liveView?.scroll ?? (useSnapshotRecipe ? v.snapshot?.scroll : undefined);
+      const effectiveScroll = liveView?.scroll ?? currentSnap?.scroll;
       const res = await pwCapture({
         url: resolved,
         viewport: effectiveViewport,
         scroll: effectiveScroll,
-        colorScheme: v.colorScheme ?? (useSnapshotRecipe ? v.snapshot?.colorScheme : undefined),
+        colorScheme: v.colorScheme ?? currentSnap?.colorScheme,
         steps: savedSteps,
       });
       const latestVariant = rawBoardRef.current.variants.find((item) => item.id === v.id);
@@ -1295,24 +1357,21 @@ function BoardApp({
       };
       const tagged = res.diagnostics.map((d) => ({
         ...d,
-        deviceId,
+        deviceId: surface.deviceId,
         viewport: effectiveViewport,
         view: effectiveView,
         variantId: v.id,
       }));
-      const nextItems = deviceId
-        ? [
-            ...(snapshotDiagnosticsRef.current[v.id] ?? []).filter(
-              (item) => item.deviceId !== deviceId,
-            ),
-            ...tagged,
-          ]
-        : tagged;
+      const nextItems = mergeSurfaceDiagnostics(
+        snapshotDiagnosticsRef.current[v.id] ?? [],
+        tagged,
+        surface.deviceId,
+      );
       setVariantDiagnostics(v.id, nextItems);
       notify(
         tagged.length
-          ? `${v.name}: ${tagged.length} 件の診断を検出しました`
-          : `${v.name}: Console / Network / A11y の問題は見つかりませんでした`,
+          ? `${surface.name}: ${tagged.length} 件の診断を検出しました`
+          : `${surface.name}: Console / Network / A11y の問題は見つかりませんでした`,
       );
     } catch (e) {
       notify(e instanceof Error ? e.message : "画面の診断に失敗しました");
@@ -1326,11 +1385,7 @@ function BoardApp({
       ? catalogDevices.find((dev) => dev.id === d.deviceId)
       : undefined;
     const vp =
-      d.viewport ??
-      matchedDevice?.size ??
-      (targetVariant.snapshot
-        ? { width: targetVariant.snapshot.width, height: targetVariant.snapshot.height }
-        : config.viewport);
+      d.viewport ?? matchedDevice?.size ?? resolveVariantViewport(targetVariant, config.viewport);
     const hasRect = Boolean(d.rect && d.rect.width > 0 && d.rect.height > 0);
     const start = hasRect
       ? { x: Math.max(0, d.rect!.x / vp.width), y: Math.max(0, d.rect!.y / vp.height) }
@@ -1341,6 +1396,9 @@ function BoardApp({
           y: Math.min(1, (d.rect!.y + d.rect!.height) / vp.height),
         }
       : start;
+    const targetSurfaceKey = d.deviceId
+      ? responsiveSurfaceKey(targetVariant.id, d.deviceId)
+      : targetVariant.id;
     const mark: Mark = {
       id: crypto.randomUUID(),
       num: Math.max(0, ...board.marks.map((n) => n.num)) + 1,
@@ -1353,10 +1411,10 @@ function BoardApp({
       color: d.severity === "error" ? "#d64e76" : "#e88b27",
       body: `[${d.severity.toUpperCase()}/${d.kind}] ${d.message}`,
       diagnostics: [d],
-      view:
-        d.view ?? (d.deviceId ? responsiveViews[d.deviceId] : undefined) ?? views[targetVariant.id],
+      view: d.view ?? viewsBySurface[targetSurfaceKey] ?? viewsBySurface[targetVariant.id],
     };
     activate(targetVariant.id);
+    if (d.deviceId) setActiveDevice(d.deviceId);
     setModal({
       type: "mark",
       mark,
@@ -1371,7 +1429,7 @@ function BoardApp({
       config,
       variant,
       letter(idx >= 0 ? idx : 0),
-      views[variant.id],
+      viewsBySurface[variant.id],
       items,
     );
     try {
@@ -1611,245 +1669,27 @@ function BoardApp({
                 onResetDefaults={resetBoardDevices}
               />
             )}
-            {isResponsiveCanvas && (
-              <ResponsiveCanvas
-                devices={activeResponsiveDevices}
-                hand={hand}
-                navHost={canvasNavHost}
-                onToggleHand={() => {
-                  setMarkId(null);
-                  setTool("select");
-                  setHand((h) => !h);
-                }}
-                onBackground={() => {
-                  setMarkId(null);
-                  setTool("select");
-                }}
-              >
-                {(device) => (
-                  <Preview
-                    variant={{
-                      ...current,
-                      name: device.label,
-                      // Only reuse a snapshot when its recorded dimensions match this device;
-                      // otherwise render the live URL at this device's viewport so PC/Tablet/Mobile differ accurately.
-                      snapshot:
-                        current.snapshot && sameSize(current.snapshot, device.size)
-                          ? current.snapshot
-                          : undefined,
-                    }}
-                    size={device.size}
-                    letter={device.badge}
-                    selectedCard={resolvedActiveDevice === device.id}
-                    focus={false}
-                    preferred={board.preferred === current.id}
-                    annotate={
-                      annotate ||
-                      (anchoredMark?.variant === current.id &&
-                        matchesOwnedDevice(
-                          anchoredMark,
-                          device,
-                          activeResponsiveDevices,
-                          config.viewport,
-                        ))
-                    }
-                    marks={visibleMarks
-                      .filter(
-                        (m) =>
-                          m.variant === current.id &&
-                          matchesOwnedDevice(m, device, activeResponsiveDevices, config.viewport) &&
-                          m.id !== anchoredMark?.id,
-                      )
-                      .concat(
-                        anchoredMark?.variant === current.id &&
-                          matchesOwnedDevice(
-                            anchoredMark,
-                            device,
-                            activeResponsiveDevices,
-                            config.viewport,
-                          )
-                          ? [anchoredMark]
-                          : [],
-                      )}
-                    tool={
-                      adding
-                        ? anchoredMark?.variant === current.id &&
-                          matchesOwnedDevice(
-                            anchoredMark,
-                            device,
-                            activeResponsiveDevices,
-                            config.viewport,
-                          )
-                          ? adding
-                          : "select"
-                        : tool
-                    }
-                    color={color}
-                    view={responsiveViews[device.id] ?? emptyView}
-                    selected={
-                      anchoredMark
-                        ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
-                          ? anchoredMark.id
-                          : null
-                        : markId
-                    }
-                    editingMarkId={
-                      anchoredMark?.variant === current.id &&
-                      matchesOwnedDevice(
-                        anchoredMark,
-                        device,
-                        activeResponsiveDevices,
-                        config.viewport,
-                      )
-                        ? anchoredMark.id
-                        : null
-                    }
-                    inspect={
-                      inspectMode &&
-                      !anchoredMark &&
-                      inspectCapByDevice[device.id]?.state === "ready"
-                    }
-                    measurement={
-                      measure?.id === current.id && measure.deviceId === device.id
-                        ? measure.value
-                        : null
-                    }
-                    measurementView={
-                      measure?.id === current.id && measure.deviceId === device.id
-                        ? measure.view
-                        : undefined
-                    }
-                    toggleKey={config.shortcuts.toggle}
-                    diagnostics={snapshotDiagnostics[current.id]?.filter((d) =>
-                      d.deviceId
-                        ? d.deviceId === device.id
-                        : d.viewport
-                          ? sameSize(d.viewport, device.size)
-                          : false,
-                    )}
-                    diagnosticsMode={
-                      tab === "diagnostics" && inspector && !anchoredMark && !inspectMode
-                    }
-                    selectedDiagnosticKeys={selectedDiagnosticKeysFor(current.id)}
-                    hoveredDiagnosticKey={hoveredDiagKey}
-                    snapshotting={snapshottingId === current.id}
-                    onInspectCapability={(cap) => updateDeviceInspectCap(device.id, cap)}
-                    onSnapshot={() =>
-                      void snapshotVariant(current, device.size, responsiveViews[device.id])
-                    }
-                    onRevertLive={() => revertVariantToLive(current)}
-                    onRunDiagnostics={() =>
-                      void runDiagnostics(
-                        { ...current, name: device.label },
-                        device.size,
-                        responsiveViews[device.id],
-                        device.id,
-                      )
-                    }
-                    onOpenDiagnostics={() => {
-                      setTab("diagnostics");
-                      setInspector(true);
-                    }}
-                    onAnnotateDiagnostic={(d) => annotateDiagnostic(current.id, d)}
-                    onToggleDiagnosticSelect={(d) => toggleDiagnosticSelect(current.id, d)}
-                    onHoverDiagnostic={setHoveredDiagKey}
-                    onToggle={toggleAnnotate}
-                    onSelect={setMarkId}
-                    onDisarm={disarm}
-                    onInspect={(p) => {
-                      setActiveDevice(device.id);
-                      void inspect(
-                        current.id,
-                        p,
-                        responsiveFrames.current.get(device.id),
-                        device.size,
-                        device.id,
-                      );
-                    }}
-                    onCreate={(kind, a, b) => {
-                      setActiveDevice(device.id);
-                      create(
-                        current.id,
-                        kind,
-                        a,
-                        b,
-                        undefined,
-                        device.size,
-                        responsiveFrames.current.get(device.id),
-                        responsiveViews[device.id],
-                        device.id,
-                      );
-                    }}
-                    onConnect={(fromPart, tip, toPart, box, boxKind) =>
-                      connectMark(
-                        current.id,
-                        fromPart,
-                        tip,
-                        toPart,
-                        box,
-                        boxKind,
-                        undefined,
-                        device.size,
-                        responsiveViews[device.id],
-                      )
-                    }
-                    onPendingConnectChange={setPendingConnect}
-                    onInteractingChange={setEditingInteracting}
-                    onEditMark={(mark) =>
-                      setModal({
-                        type: "mark",
-                        mark,
-                        openedMark: mark,
-                        existing: true,
-                        adding: shapeKinds.find((k) => k === mark.kind),
-                      })
-                    }
-                    onGeometry={updateGeometry}
-                    onActivate={() => setActiveDevice(device.id)}
-                    onFocus={() => {
-                      setViewport(device.size.width, device.size.height);
-                      showView("single");
-                    }}
-                    onEdit={() => setModal({ type: "variant", variant: current })}
-                    onPrefer={() => prefer(current.id)}
-                    onView={(nextView) =>
-                      setResponsiveViews((old) => {
-                        const prev = old[device.id];
-                        if (
-                          prev?.href === nextView.href &&
-                          prev.scroll.x === nextView.scroll.x &&
-                          prev.scroll.y === nextView.scroll.y
-                        ) {
-                          return old;
-                        }
-                        if (prev && prev.href !== nextView.href) {
-                          setMeasure((cur) => (cur?.deviceId === device.id ? null : cur));
-                        }
-                        return { ...old, [device.id]: nextView };
-                      })
-                    }
-                    onFrame={(el) => {
-                      if (el) responsiveFrames.current.set(device.id, el);
-                      else responsiveFrames.current.delete(device.id);
-                    }}
-                  />
-                )}
-              </ResponsiveCanvas>
-            )}
             <BoardStage
-              parked={isResponsiveCanvas}
+              view={normalizedView}
+              layoutMode={isResponsiveCanvas ? "strip" : "grid"}
+              resetCameraKey={
+                isResponsiveCanvas ? current.id + ":" + activeResponsiveIds.join(",") : undefined
+              }
+              draggableCards={!isResponsiveCanvas}
               displayScale={displayScale}
               onScale={setActualScale}
-              view={normalizedView}
-              navHost={isResponsiveCanvas ? null : canvasNavHost}
+              navHost={canvasNavHost}
               size={config.viewport}
-              variants={board.variants}
+              surfaces={surfaces}
+              parkedSurfaces={isResponsiveCanvas ? normalSurfaces : undefined}
               positions={
-                board.canvasPositions ??
-                initialPositions ??
-                (flowLayout ? flowPositions(board.variants, config.viewport) : undefined)
+                isResponsiveCanvas
+                  ? undefined
+                  : (board.canvasPositions ??
+                    initialPositions ??
+                    (flowLayout ? flowPositions(board.variants, config.viewport) : undefined))
               }
-              flowEdges={showFlowLines ? flowEdges : []}
+              flowEdges={!isResponsiveCanvas && showFlowLines ? flowEdges : []}
               ink={{
                 enabled: !isResponsiveCanvas && ((annotate && tab === "notes") || !!editingCanvas),
                 tool: adding ? (editingCanvas ? adding : "select") : tool,
@@ -1876,14 +1716,19 @@ function BoardApp({
                 onGeometry: updateGeometry,
                 onEditMark: editMark,
               }}
-              selected={current.id}
+              selectedSurfaceKey={selectedSurfaceKey}
               hand={hand}
               onToggleHand={() => {
                 setMarkId(null);
                 setTool("select");
                 setHand((h) => !h);
               }}
-              onSelect={activate}
+              onSelect={(surfaceKey) => {
+                const s = surfaces.find((item) => item.surfaceKey === surfaceKey);
+                if (!s) return;
+                if (s.deviceId) setActiveDevice(s.deviceId);
+                else activate(s.variantId);
+              }}
               onBackground={() => {
                 setMarkId(null);
                 setTool("select");
@@ -1901,132 +1746,203 @@ function BoardApp({
                 );
               }}
             >
-              {(v, i) => (
-                <Preview
-                  variant={v}
-                  size={config.viewport}
-                  letter={letter(i)}
-                  selectedCard={current.id === v.id}
-                  focus={focus}
-                  preferred={board.preferred === v.id}
-                  annotate={!isResponsiveCanvas && (annotate || anchoredMark?.variant === v.id)}
-                  marks={
-                    isResponsiveCanvas
-                      ? []
-                      : visibleMarks
-                          .filter((m) => m.variant === v.id && m.id !== anchoredMark?.id)
-                          .concat(anchoredMark?.variant === v.id ? [anchoredMark] : [])
-                  }
-                  tool={adding ? (anchoredMark?.variant === v.id ? adding : "select") : tool}
-                  color={color}
-                  view={views[v.id] ?? emptyView}
-                  selected={
-                    anchoredMark
-                      ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
-                        ? anchoredMark.id
-                        : null
-                      : markId
-                  }
-                  editingMarkId={anchoredMark?.variant === v.id ? anchoredMark.id : null}
-                  inspect={
-                    !isResponsiveCanvas &&
-                    inspectMode &&
-                    !anchoredMark &&
-                    inspectCapByVariant[v.id]?.state === "ready"
-                  }
-                  measurement={
-                    !isResponsiveCanvas && measure?.id === v.id && !measure.deviceId
-                      ? measure.value
-                      : null
-                  }
-                  measurementView={
-                    !isResponsiveCanvas && measure?.id === v.id && !measure.deviceId
-                      ? measure.view
-                      : undefined
-                  }
-                  toggleKey={config.shortcuts.toggle}
-                  diagnostics={snapshotDiagnostics[v.id]}
-                  diagnosticsMode={
-                    !isResponsiveCanvas &&
-                    tab === "diagnostics" &&
-                    inspector &&
-                    !anchoredMark &&
-                    !inspectMode &&
-                    v.id === current.id
-                  }
-                  selectedDiagnosticKeys={selectedDiagnosticKeysFor(v.id)}
-                  hoveredDiagnosticKey={v.id === current.id ? hoveredDiagKey : null}
-                  snapshotting={snapshottingId === v.id}
-                  onInspectCapability={(cap) => updateVariantInspectCap(v.id, cap)}
-                  onSnapshot={() => void snapshotVariant(v)}
-                  onRevertLive={() => revertVariantToLive(v)}
-                  onRunDiagnostics={() => void runDiagnostics(v)}
-                  onOpenDiagnostics={() => {
-                    activate(v.id);
-                    setTab("diagnostics");
-                    setInspector(true);
-                  }}
-                  onAnnotateDiagnostic={(d) => annotateDiagnostic(v.id, d)}
-                  onToggleDiagnosticSelect={(d) => toggleDiagnosticSelect(v.id, d)}
-                  onHoverDiagnostic={(key) => {
-                    if (v.id === current.id) setHoveredDiagKey(key);
-                  }}
-                  onToggle={toggleAnnotate}
-                  onSelect={setMarkId}
-                  onDisarm={disarm}
-                  onInspect={(p) => void inspect(v.id, p)}
-                  onCreate={(kind, a, b) => create(v.id, kind, a, b)}
-                  onConnect={(fromPart, tip, toPart, box, boxKind) =>
-                    connectMark(v.id, fromPart, tip, toPart, box, boxKind)
-                  }
-                  onPendingConnectChange={setPendingConnect}
-                  onInteractingChange={setEditingInteracting}
-                  onEditMark={(mark) =>
-                    setModal({
-                      type: "mark",
-                      mark,
-                      openedMark: mark,
-                      existing: true,
-                      adding: shapeKinds.find((k) => k === mark.kind),
-                    })
-                  }
-                  onGeometry={updateGeometry}
-                  onActivate={() => activate(v.id)}
-                  onFocus={() => {
-                    activate(v.id);
-                    showView(focus ? "canvas" : "single");
-                  }}
-                  onEdit={() => setModal({ type: "variant", variant: v })}
-                  onPrefer={() => prefer(v.id)}
-                  onView={(view) => viewChange(v.id, view)}
-                  onReady={(el) => {
-                    setFlowScanTick((n) => n + 1);
-                    let recommended = 0;
-                    try {
-                      recommended = Number(
-                        el.contentDocument
-                          ?.querySelector('meta[name="scope:viewport-width"]')
-                          ?.getAttribute("content"),
-                      );
-                    } catch {
-                      /* A cross-origin target uses the configured width. */
+              {(surface, i, parked) => {
+                const ownsAnchored =
+                  !parked &&
+                  Boolean(
+                    anchoredMark &&
+                    markBelongsToSurface(
+                      anchoredMark,
+                      surface,
+                      activeResponsiveDevices,
+                      config.viewport,
+                    ),
+                  );
+                return (
+                  <Preview
+                    surfaceKey={surface.surfaceKey}
+                    variant={{
+                      ...surface.variant,
+                      name: surface.name,
+                      snapshot: surface.snapshot,
+                    }}
+                    size={surface.viewport}
+                    letter={surface.badge}
+                    selectedCard={!parked && selectedSurfaceKey === surface.surfaceKey}
+                    focus={focus}
+                    preferred={board.preferred === surface.variantId}
+                    annotate={!parked && (annotate || ownsAnchored)}
+                    marks={
+                      parked
+                        ? []
+                        : visibleMarks
+                            .filter(
+                              (m) =>
+                                markBelongsToSurface(
+                                  m,
+                                  surface,
+                                  activeResponsiveDevices,
+                                  config.viewport,
+                                ) && m.id !== anchoredMark?.id,
+                            )
+                            .concat(ownsAnchored && anchoredMark ? [anchoredMark] : [])
                     }
-                    if (!Number.isInteger(recommended) || recommended < 240 || recommended > 8192)
-                      recommended = 0;
-                    setRecommendations((prev) =>
-                      prev[v.id]?.width === recommended && prev[v.id]?.url === v.url
-                        ? prev
-                        : { ...prev, [v.id]: { url: v.url, width: recommended } },
-                    );
-                    if (customId && i === 0)
-                      void captureWorkspaceCover(customId, el, config.viewport).catch(() => {});
-                  }}
-                  onFrame={(el) => {
-                    if (el) frames.current.set(v.id, el);
-                    else frames.current.delete(v.id);
-                  }}
-                />
-              )}
+                    tool={adding ? (ownsAnchored ? adding : "select") : tool}
+                    color={color}
+                    view={viewsBySurface[surface.surfaceKey] ?? emptyView}
+                    selected={
+                      anchoredMark
+                        ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
+                          ? anchoredMark.id
+                          : null
+                        : markId
+                    }
+                    editingMarkId={ownsAnchored && anchoredMark ? anchoredMark.id : null}
+                    inspect={
+                      !parked &&
+                      inspectMode &&
+                      !anchoredMark &&
+                      inspectCapBySurface[surface.surfaceKey]?.state === "ready"
+                    }
+                    measurement={
+                      !parked &&
+                      measure?.id === surface.variantId &&
+                      (measure.deviceId ?? undefined) === surface.deviceId
+                        ? measure.value
+                        : null
+                    }
+                    measurementView={
+                      !parked &&
+                      measure?.id === surface.variantId &&
+                      (measure.deviceId ?? undefined) === surface.deviceId
+                        ? measure.view
+                        : undefined
+                    }
+                    toggleKey={config.shortcuts.toggle}
+                    diagnostics={
+                      parked
+                        ? undefined
+                        : snapshotDiagnostics[surface.variantId]?.filter((d) =>
+                            diagnosticBelongsToSurface(d, surface),
+                          )
+                    }
+                    diagnosticsMode={
+                      !parked &&
+                      tab === "diagnostics" &&
+                      inspector &&
+                      !anchoredMark &&
+                      !inspectMode &&
+                      (isResponsiveCanvas || surface.variantId === current.id)
+                    }
+                    selectedDiagnosticKeys={selectedDiagnosticKeysFor(surface.variantId)}
+                    hoveredDiagnosticKey={
+                      isResponsiveCanvas || surface.variantId === current.id ? hoveredDiagKey : null
+                    }
+                    snapshotting={snapshottingId === surface.surfaceKey}
+                    onInspectCapability={(cap) => updateSurfaceInspectCap(surface.surfaceKey, cap)}
+                    onSnapshot={() => void snapshotVariant(surface)}
+                    onRevertLive={() => revertVariantToLive(surface)}
+                    onRunDiagnostics={() => void runDiagnostics(surface)}
+                    onOpenDiagnostics={() => {
+                      if (surface.deviceId) setActiveDevice(surface.deviceId);
+                      else activate(surface.variantId);
+                      setTab("diagnostics");
+                      setInspector(true);
+                    }}
+                    onAnnotateDiagnostic={(d) => annotateDiagnostic(surface.variantId, d)}
+                    onToggleDiagnosticSelect={(d) => toggleDiagnosticSelect(surface.variantId, d)}
+                    onHoverDiagnostic={(key) => {
+                      if (isResponsiveCanvas || surface.variantId === current.id) {
+                        setHoveredDiagKey(key);
+                      }
+                    }}
+                    onToggle={toggleAnnotate}
+                    onSelect={setMarkId}
+                    onDisarm={disarm}
+                    onInspect={(p) => void inspect(surface, p)}
+                    onCreate={(kind, a, b) => create(surface, kind, a, b)}
+                    onConnect={(fromPart, tip, toPart, box, boxKind) =>
+                      connectMark(surface, fromPart, tip, toPart, box, boxKind)
+                    }
+                    onPendingConnectChange={setPendingConnect}
+                    onInteractingChange={setEditingInteracting}
+                    onEditMark={(mark) =>
+                      setModal({
+                        type: "mark",
+                        mark,
+                        openedMark: mark,
+                        existing: true,
+                        adding: shapeKinds.find((k) => k === mark.kind),
+                      })
+                    }
+                    onGeometry={updateGeometry}
+                    onActivate={() => {
+                      if (surface.deviceId) setActiveDevice(surface.deviceId);
+                      else activate(surface.variantId);
+                    }}
+                    onFocus={() => {
+                      if (surface.deviceId) {
+                        setViewport(surface.viewport.width, surface.viewport.height);
+                        showView("single");
+                      } else {
+                        activate(surface.variantId);
+                        showView(focus ? "canvas" : "single");
+                      }
+                    }}
+                    onEdit={() => setModal({ type: "variant", variant: surface.variant })}
+                    onPrefer={() => prefer(surface.variantId)}
+                    onView={(nextView) => viewChange(surface, nextView)}
+                    onReady={
+                      surface.deviceId
+                        ? undefined
+                        : (el) => {
+                            setFlowScanTick((n) => n + 1);
+                            let recommended = 0;
+                            try {
+                              recommended = Number(
+                                el.contentDocument
+                                  ?.querySelector('meta[name="scope:viewport-width"]')
+                                  ?.getAttribute("content"),
+                              );
+                            } catch {
+                              /* A cross-origin target uses the configured width. */
+                            }
+                            if (
+                              !Number.isInteger(recommended) ||
+                              recommended < 240 ||
+                              recommended > 8192
+                            )
+                              recommended = 0;
+                            setRecommendations((prev) =>
+                              prev[surface.variantId]?.width === recommended &&
+                              prev[surface.variantId]?.url === surface.variant.url
+                                ? prev
+                                : {
+                                    ...prev,
+                                    [surface.variantId]: {
+                                      url: surface.variant.url,
+                                      width: recommended,
+                                    },
+                                  },
+                            );
+                            if (customId && i === 0)
+                              void captureWorkspaceCover(customId, el, config.viewport).catch(
+                                () => {},
+                              );
+                          }
+                    }
+                    onFrame={(el) => {
+                      if (el) {
+                        frames.current.set(surface.surfaceKey, el);
+                        if (surface.deviceId) responsiveFrames.current.set(surface.deviceId, el);
+                      } else {
+                        frames.current.delete(surface.surfaceKey);
+                        if (surface.deviceId) responsiveFrames.current.delete(surface.deviceId);
+                      }
+                    }}
+                  />
+                );
+              }}
             </BoardStage>
             {layoutNotice && (
               <div className="layout-toast" role="status">
@@ -2105,9 +2021,9 @@ function BoardApp({
               setMeasure(null);
               setLayoutError("");
             }}
-            onSnapshotVariant={() => void snapshotVariant(current)}
+            onSnapshotVariant={() => activeSurface && void snapshotVariant(activeSurface)}
             onEditVariant={() => setModal({ type: "variant", variant: current })}
-            onRunDiagnostics={() => void runDiagnostics(current)}
+            onRunDiagnostics={() => activeSurface && void runDiagnostics(activeSurface)}
             onEdit={editMark}
             onAnnotate={annotateElement}
             onAnnotateDiagnostic={(d) => annotateDiagnostic(current.id, d)}
@@ -2146,7 +2062,14 @@ function BoardApp({
           selected={anchoredMark && isOuterMark(anchoredMark) ? anchoredMark.id : markId}
           color={color}
           nextNumber={Math.max(0, ...board.marks.map((m) => m.num)) + 1}
-          onDraw={(id, a, b) => create(id, adding ?? "rectangle", a, b)}
+          onDraw={(id, a, b) =>
+            create(
+              id === null ? null : (surfaces.find((s) => s.variantId === id) ?? null),
+              adding ?? "rectangle",
+              a,
+              b,
+            )
+          }
           onDisarm={() => (modal?.type === "mark" ? undefined : choose("select"))}
           onSelect={setMarkId}
           onEdit={(mark) =>

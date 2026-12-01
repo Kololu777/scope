@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { diagnosticKey, type DiagnosticItem, type Variant } from "../lib/model";
 import { loadSnapshotDiagnostics } from "../lib/pwClient";
+import { collectVariantSnapshots } from "../lib/surface";
 
 export function defaultDiagnosticKeys(items: DiagnosticItem[]): string[] {
   const errors = items.filter((d) => d.severity === "error");
@@ -98,13 +99,26 @@ export function useBoardDiagnostics(variants: Variant[]) {
 
   useEffect(() => {
     let cancelled = false;
-    const snapVariants = variants.filter((v) => v.snapshot?.diagnosticsUrl);
+    const snapVariants = variants.filter((v) =>
+      collectVariantSnapshots(v).some((entry) => Boolean(entry.snapshot.diagnosticsUrl)),
+    );
     if (!snapVariants.length) return;
     void Promise.all(
-      snapVariants.map(async (v) => ({
-        id: v.id,
-        items: await loadSnapshotDiagnostics(v.snapshot!.diagnosticsUrl).catch(() => []),
-      })),
+      snapVariants.map(async (v) => {
+        const snapshots = collectVariantSnapshots(v).filter((e) => e.snapshot.diagnosticsUrl);
+        const chunks = await Promise.all(
+          snapshots.map(async ({ deviceId, snapshot }) => {
+            const loaded = await loadSnapshotDiagnostics(snapshot.diagnosticsUrl).catch(() => []);
+            return loaded.map((item) => ({
+              ...item,
+              variantId: item.variantId ?? v.id,
+              deviceId: item.deviceId ?? deviceId,
+              viewport: item.viewport ?? { width: snapshot.width, height: snapshot.height },
+            }));
+          }),
+        );
+        return { id: v.id, items: chunks.flat() };
+      }),
     ).then((entries) => {
       if (cancelled) return;
       dispatch({ type: "LOAD_BATCH", entries });
