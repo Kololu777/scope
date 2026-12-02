@@ -1,40 +1,226 @@
-import { useState } from "react";
-import { ClipboardCopy, Link2, Terminal, Unlink } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Check,
+  ClipboardCopy,
+  Clock,
+  Link2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Terminal,
+  Trash2,
+  Unlink,
+  X,
+  Zap,
+} from "lucide-react";
 import { Dialog } from "./Dialog";
-import { folderName, type ConnectedAgent } from "../../lib/agentBridge";
+import {
+  AGENT_KIND_META,
+  EXECUTION_MODE_LABEL,
+  JOB_STATUS_LABEL,
+  folderName,
+  formatBindingTarget,
+  inferAgentKindClient,
+  isActiveJob,
+  normalizePageUrlClient,
+  resolveBindingForContext,
+  type AgentKind,
+  type ConnectedAgent,
+  type DispatchJob,
+  type ExecutionMode,
+  type RegisteredBinding,
+  type UpsertBindingInput,
+} from "../../lib/agentBridge";
 
+const AGENT_KINDS: AgentKind[] = ["agy", "claude-code", "codex"];
+const EXEC_MODES: ExecutionMode[] = ["real-cli", "queue-only", "mock"];
 const AGENT_CLIS = ["codex", "claude", "agy"] as const;
 
 export function AgentDialog({
   boardKey,
   project,
+  currentPageUrl = "",
+  currentPageName = "",
   agents,
+  bindings = [],
+  jobs = [],
   boundAgent,
   error,
   onBind,
+  onRegisterBinding,
+  onUpdateBinding,
+  onRemoveBinding,
+  onRetryJob,
+  onCancelJob,
   onClose,
 }: {
   boardKey: string;
   project: string;
+  currentPageUrl?: string;
+  currentPageName?: string;
   agents: ConnectedAgent[];
+  bindings?: RegisteredBinding[];
+  jobs?: DispatchJob[];
   boundAgent: ConnectedAgent | null;
   error: string;
   onBind: (agentId: string | null) => Promise<void>;
+  onRegisterBinding?: (input: UpsertBindingInput) => Promise<RegisteredBinding>;
+  onUpdateBinding?: (id: string, patch: Partial<UpsertBindingInput>) => Promise<RegisteredBinding>;
+  onRemoveBinding?: (id: string) => Promise<void>;
+  onRetryJob?: (id: string) => Promise<void>;
+  onCancelJob?: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const [cli, setCli] = useState<(typeof AGENT_CLIS)[number]>("codex");
+  const [tab, setTab] = useState<"bindings" | "jobs">("bindings");
+  const [jobFilter, setJobFilter] = useState<"all" | "active" | "done">("all");
+  const [cli, setCli] = useState<(typeof AGENT_CLIS)[number]>("agy");
   const [copied, setCopied] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [scopeKind, setScopeKind] = useState<"page" | "board">("page");
+  const [pageUrlInput, setPageUrlInput] = useState("");
+  const [agentKind, setAgentKind] = useState<AgentKind>("agy");
+  const [label, setLabel] = useState("");
+  const [cwd, setCwd] = useState("");
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>("real-cli");
+  const [formError, setFormError] = useState("");
 
   const port = location.port && location.port !== "5173" ? ` --port ${location.port}` : "";
   const launchCmd = `./scripts/scope-tui${port} ${cli}`;
 
-  async function copyCommand(text: string, label: string) {
+  const parsedCurrent = normalizePageUrlClient(currentPageUrl);
+  const currentResolved = useMemo(
+    () => resolveBindingForContext(bindings, boardKey, currentPageUrl ? [currentPageUrl] : []),
+    [bindings, boardKey, currentPageUrl],
+  );
+  const activeJobsCount = useMemo(() => jobs.filter(isActiveJob).length, [jobs]);
+  const filteredJobs = useMemo(() => {
+    if (jobFilter === "active") return jobs.filter(isActiveJob);
+    if (jobFilter === "done") return jobs.filter((j) => !isActiveJob(j));
+    return jobs;
+  }, [jobs, jobFilter]);
+
+  async function copyText(text: string, notice: string) {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(label);
+      setCopied(notice);
     } catch {
       setCopied("クリップボードにコピーできませんでした。");
+    }
+  }
+
+  function openNewForm(prefillTui?: ConnectedAgent | null) {
+    setFormError("");
+    setEditingId(null);
+    const kind = prefillTui ? inferAgentKindClient(prefillTui.name) : "agy";
+    setScopeKind(parsedCurrent ? "page" : "board");
+    setPageUrlInput(
+      parsedCurrent ? `${parsedCurrent.origin}${parsedCurrent.pathPrefix}` : currentPageUrl,
+    );
+    setAgentKind(kind);
+    setCwd(prefillTui?.cwd || "");
+    setLabel(
+      prefillTui?.label || `${currentPageName || project} · ${AGENT_KIND_META[kind].shortName}`,
+    );
+    setExecutionMode("real-cli");
+    setFormOpen(true);
+  }
+
+  function openEditForm(binding: RegisteredBinding) {
+    setFormError("");
+    setEditingId(binding.id);
+    setScopeKind(binding.target.kind);
+    setPageUrlInput(
+      binding.target.kind === "page"
+        ? `${binding.target.origin}${binding.target.pathPrefix}`
+        : currentPageUrl,
+    );
+    setAgentKind(binding.agentKind);
+    setCwd(binding.cwd);
+    setLabel(binding.label);
+    setExecutionMode(binding.executionMode);
+    setFormOpen(true);
+  }
+
+  async function handleSaveForm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onRegisterBinding) return;
+    setFormError("");
+    setBusyId("form");
+    try {
+      let target: UpsertBindingInput["target"];
+      if (scopeKind === "page") {
+        const parsed = normalizePageUrlClient(pageUrlInput);
+        if (!parsed) {
+          setFormError("有効なページ URL（http://... または /path）を入力してください。");
+          return;
+        }
+        target = {
+          kind: "page",
+          origin: parsed.origin,
+          pathPrefix: parsed.pathPrefix,
+          label: currentPageName || undefined,
+        };
+      } else {
+        target = {
+          kind: "board",
+          boardKey,
+          project,
+          workspaceUrl: location.href,
+        };
+      }
+
+      if (editingId && onUpdateBinding) {
+        await onUpdateBinding(editingId, {
+          target,
+          agentKind,
+          label: label.trim() || AGENT_KIND_META[agentKind].shortName,
+          cwd: cwd.trim(),
+          executionMode,
+        });
+        setCopied("紐付けを更新しました。");
+      } else {
+        await onRegisterBinding({
+          target,
+          agentKind,
+          label: label.trim() || AGENT_KIND_META[agentKind].shortName,
+          cwd: cwd.trim(),
+          executionMode,
+        });
+        setCopied("紐付けを登録しました。");
+      }
+      setFormOpen(false);
+      setEditingId(null);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "保存に失敗しました。");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function cycleExecutionMode(b: RegisteredBinding) {
+    if (!onUpdateBinding) return;
+    const next = EXEC_MODES[(EXEC_MODES.indexOf(b.executionMode) + 1) % EXEC_MODES.length];
+    setBusyId(b.id);
+    try {
+      await onUpdateBinding(b.id, { executionMode: next });
+      setCopied(`${b.label} のオフライン動作を「${EXECUTION_MODE_LABEL[next]}」に変更しました。`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDeleteBinding(b: RegisteredBinding) {
+    if (!onRemoveBinding) return;
+    setBusyId(b.id);
+    try {
+      await onRemoveBinding(b.id);
+      setCopied(`「${b.label}」の紐付けを削除しました。`);
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -48,137 +234,505 @@ export function AgentDialog({
   }
 
   return (
-    <Dialog title="Agent を接続" wide onClose={onClose}>
+    <Dialog title="Agent 連携" wide onClose={onClose}>
       <div className="agent-dialog">
-        <p className="help">
-          <code>scope-tui</code> で起動した TUI（codex / claude / agy）は自動で「{project}
-          」に接続され、プロンプト出力からそのまま動き出します。複数の TUI
-          を使い分けたいときにここで切り替えられます。
-        </p>
-
-        {boundAgent && (
-          <div className="agent-bound-banner">
-            <div>
-              <strong className="with-icon">
-                <i className={"agent-dot " + (boundAgent.busy ? "busy" : "online")} />
-                {boundAgent.label || boundAgent.name}
-                {boundAgent.cwd && <span className="agent-dir">{folderName(boundAgent.cwd)}</span>}
-              </strong>
-              <p className="agent-sub">
-                {boundAgent.busy ? "レビュー対応中…" : "接続中 · 送信待ち"}
-                {boundAgent.cwd ? ` · ${boundAgent.cwd}` : ""}
-              </p>
+        {/* Current page/board context strip */}
+        <div
+          className={
+            "agent-context-card" +
+            (currentResolved.binding?.presence === "online"
+              ? " is-online"
+              : currentResolved.binding
+                ? " is-registered"
+                : "")
+          }
+        >
+          <div className="agent-context-main">
+            <span className="agent-context-eyebrow">現在の画面</span>
+            <div className="agent-context-route">
+              <strong>{currentPageName || project}</strong>
+              {currentPageUrl && <span className="mono agent-context-url">{currentPageUrl}</span>}
             </div>
+            {currentResolved.binding ? (
+              <div className="agent-context-linked">
+                <ArrowRight size={13} />
+                <i
+                  className={
+                    "agent-dot " +
+                    (currentResolved.binding.presence === "online" ? "online" : "offline")
+                  }
+                />
+                <strong>{currentResolved.binding.label}</strong>
+                <span className="agent-tag">
+                  {currentResolved.matchKind === "page" ? "ページ一致" : "ボード一致"}
+                </span>
+                {currentResolved.binding.cwd && (
+                  <span className="agent-dir">{folderName(currentResolved.binding.cwd)}</span>
+                )}
+              </div>
+            ) : (
+              <p className="agent-sub">
+                このページ・ボードにはまだ担当 Agent が登録されていません。
+              </p>
+            )}
+          </div>
+          {onRegisterBinding && (
             <button
-              className="btn"
               type="button"
-              disabled={busyId !== null}
-              onClick={() => void selectAgent(null)}
+              className={"btn" + (currentResolved.binding ? "" : " primary")}
+              onClick={() =>
+                currentResolved.binding
+                  ? openEditForm(currentResolved.binding)
+                  : openNewForm(boundAgent ?? agents[0] ?? null)
+              }
             >
-              <Unlink size={15} />
-              接続を解除
+              {currentResolved.binding ? (
+                <>
+                  <Pencil size={13} />
+                  設定を編集
+                </>
+              ) : (
+                <>
+                  <Plus size={14} />
+                  この画面を登録
+                </>
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Segment Tabs */}
+        <div className="agent-tabs-bar">
+          <div className="agent-cli-tabs" role="tablist" aria-label="Agent 管理タブ">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "bindings"}
+              onClick={() => setTab("bindings")}
+            >
+              紐付け一覧 ({bindings.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "jobs"}
+              onClick={() => setTab("jobs")}
+            >
+              送信キュー ({activeJobsCount > 0 ? `進行 ${activeJobsCount} / ` : ""}
+              {jobs.length})
             </button>
           </div>
+          {tab === "bindings" && onRegisterBinding && (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => (formOpen ? setFormOpen(false) : openNewForm(null))}
+            >
+              <Plus size={14} />
+              {formOpen ? "フォームを閉じる" : "新規登録"}
+            </button>
+          )}
+        </div>
+
+        {tab === "bindings" && (
+          <>
+            {formOpen && (
+              <form className="dest-inline-form" onSubmit={(e) => void handleSaveForm(e)}>
+                <div className="dest-form-grid">
+                  <label>
+                    紐付け種別
+                    <select
+                      value={scopeKind}
+                      onChange={(e) => setScopeKind(e.target.value as "page" | "board")}
+                    >
+                      <option value="page">ページ URL (origin + path)</option>
+                      <option value="board">このボード全体 ({project})</option>
+                    </select>
+                  </label>
+                  {scopeKind === "page" && (
+                    <label>
+                      対象ページ URL
+                      <input
+                        type="text"
+                        value={pageUrlInput}
+                        onChange={(e) => setPageUrlInput(e.target.value)}
+                        placeholder="http://localhost:3000/checkout"
+                        required
+                      />
+                    </label>
+                  )}
+                  <label>
+                    Agent 種別
+                    <select
+                      value={agentKind}
+                      onChange={(e) => setAgentKind(e.target.value as AgentKind)}
+                    >
+                      {AGENT_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {AGENT_KIND_META[k].name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    対象リポジトリ (cwd)
+                    <input
+                      type="text"
+                      value={cwd}
+                      onChange={(e) => setCwd(e.target.value)}
+                      placeholder="/path/to/repo"
+                    />
+                  </label>
+                  <label>
+                    表示名
+                    <input
+                      type="text"
+                      value={label}
+                      onChange={(e) => setLabel(e.target.value)}
+                      placeholder="例: Checkout Claude"
+                      required
+                    />
+                  </label>
+                  <label>
+                    オフライン時の動作
+                    <select
+                      value={executionMode}
+                      onChange={(e) => setExecutionMode(e.target.value as ExecutionMode)}
+                    >
+                      <option value="real-cli">ヘッドレス自動起動 (CLI)</option>
+                      <option value="queue-only">キュー待機のみ (TUI待ち)</option>
+                      <option value="mock">モック実行 (動作確認)</option>
+                    </select>
+                  </label>
+                </div>
+                {formError && <p role="alert">{formError}</p>}
+                <div className="dest-form-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setFormOpen(false);
+                      setEditingId(null);
+                    }}
+                  >
+                    キャンセル
+                  </button>
+                  <button type="submit" className="btn primary" disabled={busyId === "form"}>
+                    <Check size={14} />
+                    {editingId ? "変更を保存" : "紐付けを登録"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <section className="agent-section">
+              {bindings.length > 0 ? (
+                <div className="agent-list">
+                  {bindings.map((b) => {
+                    const isOnline = b.presence === "online";
+                    const isCurrent = currentResolved.binding?.id === b.id;
+                    const tuiCmd = `./scripts/scope-tui${port} --binding ${b.id} ${AGENT_KIND_META[b.agentKind].cli}`;
+                    return (
+                      <div
+                        className={
+                          "agent-row binding-row" +
+                          (isCurrent ? " is-bound" : "") +
+                          (isOnline ? " is-online" : "")
+                        }
+                        key={b.id}
+                      >
+                        <div className="agent-info">
+                          <div className="agent-title-line">
+                            <span className={"agent-tag scope-" + b.target.kind}>
+                              {b.target.kind === "page" ? "ページ" : "ボード"}
+                            </span>
+                            <span className="binding-target-name">
+                              {formatBindingTarget(b.target)}
+                            </span>
+                            <ArrowRight size={12} className="dest-arrow" />
+                            <i className={"agent-dot " + (isOnline ? "online" : "offline")} />
+                            <strong>{b.label}</strong>
+                            <span className="dest-kind-tag">
+                              {AGENT_KIND_META[b.agentKind].shortName}
+                            </span>
+                            {b.cwd && <span className="agent-dir">{folderName(b.cwd)}</span>}
+                            {isCurrent && <span className="agent-tag current">現在の画面</span>}
+                          </div>
+                          <p className="agent-sub mono">
+                            {isOnline
+                              ? "TUI 接続中 · 即プッシュ"
+                              : `未起動 · ${EXECUTION_MODE_LABEL[b.executionMode]}`}
+                            {b.cwd ? ` — ${b.cwd}` : ""}
+                          </p>
+                        </div>
+                        <div className="binding-row-actions">
+                          {onUpdateBinding && (
+                            <button
+                              type="button"
+                              className="btn binding-mini-btn"
+                              disabled={busyId === b.id}
+                              title="オフライン時の実行モードを切り替え"
+                              onClick={() => void cycleExecutionMode(b)}
+                            >
+                              {b.executionMode === "queue-only" ? (
+                                <Clock size={12} />
+                              ) : (
+                                <Zap size={12} />
+                              )}
+                              {EXECUTION_MODE_LABEL[b.executionMode]}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon binding-icon-btn"
+                            title={`TUI 起動コマンドをコピー: ${tuiCmd}`}
+                            aria-label="TUI 起動コマンドをコピー"
+                            onClick={() =>
+                              void copyText(
+                                tuiCmd,
+                                `${b.label} 用の TUI 起動コマンドをコピーしました。`,
+                              )
+                            }
+                          >
+                            <ClipboardCopy size={13} />
+                          </button>
+                          {onUpdateBinding && (
+                            <button
+                              type="button"
+                              className="icon binding-icon-btn"
+                              title="紐付けを編集"
+                              aria-label="紐付けを編集"
+                              onClick={() => openEditForm(b)}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                          )}
+                          {onRemoveBinding && (
+                            <button
+                              type="button"
+                              className="icon binding-icon-btn danger"
+                              disabled={busyId === b.id}
+                              title="紐付けを削除"
+                              aria-label="紐付けを削除"
+                              onClick={() => void handleDeleteBinding(b)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="agent-empty">
+                  登録済みの紐付けはまだありません。「この画面を登録」から担当 Agent
+                  とリポジトリを紐付けると、TUI が閉じていてもプロンプト出力から直接送信できます。
+                </p>
+              )}
+            </section>
+
+            {agents.length > 0 && (
+              <section className="agent-section">
+                <h3>起動中のローカル TUI ({agents.length})</h3>
+                <div className="agent-list">
+                  {agents.map((agent) => {
+                    const isHere = agent.boundBoardKey === boardKey;
+                    const linkedBinding = bindings.find((b) => b.connectedTuiId === agent.id);
+                    return (
+                      <div className={"agent-row" + (isHere ? " is-bound" : "")} key={agent.id}>
+                        <div className="agent-info">
+                          <div className="agent-title-line">
+                            <i className={"agent-dot " + (agent.busy ? "busy" : "online")} />
+                            <strong>{agent.label || agent.name}</strong>
+                            {agent.cwd && (
+                              <span className="agent-dir">{folderName(agent.cwd)}</span>
+                            )}
+                            {linkedBinding && (
+                              <span className="agent-tag current">
+                                {linkedBinding.label} に連動中
+                              </span>
+                            )}
+                            {!linkedBinding && isHere && (
+                              <span className="agent-tag current">このボードに接続中</span>
+                            )}
+                            {agent.busy && <span className="agent-tag busy">対応中</span>}
+                          </div>
+                          <p className="agent-sub mono">
+                            {agent.command}
+                            {agent.cwd ? ` — ${agent.cwd}` : ""}
+                          </p>
+                        </div>
+                        <div className="binding-row-actions">
+                          {!linkedBinding && onRegisterBinding && (
+                            <button
+                              className="btn binding-mini-btn"
+                              type="button"
+                              onClick={() => openNewForm(agent)}
+                            >
+                              <Plus size={12} />
+                              永続登録
+                            </button>
+                          )}
+                          {isHere ? (
+                            <button
+                              className="btn binding-mini-btn"
+                              type="button"
+                              disabled={busyId !== null}
+                              onClick={() => void selectAgent(null)}
+                            >
+                              <Unlink size={12} />
+                              解除
+                            </button>
+                          ) : (
+                            <button
+                              className="btn binding-mini-btn"
+                              type="button"
+                              disabled={busyId !== null}
+                              onClick={() => void selectAgent(agent.id)}
+                            >
+                              <Link2 size={12} />
+                              一時接続
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </>
         )}
 
-        <section className="agent-section">
-          <h3>起動中のローカル Agent ({agents.length})</h3>
-          {agents.length ? (
-            <div className="agent-list">
-              {agents.map((agent) => {
-                const isHere = agent.boundBoardKey === boardKey;
-                const isElsewhere = Boolean(agent.boundBoardKey && !isHere);
-                return (
-                  <div className={"agent-row" + (isHere ? " is-bound" : "")} key={agent.id}>
+        {tab === "jobs" && (
+          <section className="agent-section">
+            <div className="agent-jobs-toolbar">
+              <div className="gk-filter-chips" style={{ marginBottom: 0 }}>
+                {(
+                  [
+                    ["all", `すべて (${jobs.length})`],
+                    ["active", `進行中 (${activeJobsCount})`],
+                    ["done", `完了・失敗 (${jobs.length - activeJobsCount})`],
+                  ] as const
+                ).map(([k, text]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={"gk-chip" + (jobFilter === k ? " active" : "")}
+                    onClick={() => setJobFilter(k)}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredJobs.length > 0 ? (
+              <div className="agent-list">
+                {filteredJobs.map((j) => (
+                  <div className={"agent-row job-row status-" + j.status} key={j.id}>
                     <div className="agent-info">
                       <div className="agent-title-line">
-                        <i className={"agent-dot " + (agent.busy ? "busy" : "online")} />
-                        <strong>{agent.label || agent.name}</strong>
-                        {agent.cwd && <span className="agent-dir">{folderName(agent.cwd)}</span>}
-                        {isHere && <span className="agent-tag current">このボードに接続中</span>}
-                        {isElsewhere && <span className="agent-tag">別ボードに接続中</span>}
-                        {agent.busy && <span className="agent-tag busy">対応中</span>}
+                        <span className={"job-pill " + j.status}>{JOB_STATUS_LABEL[j.status]}</span>
+                        <strong>{j.label}</strong>
+                        <span className="mono">
+                          {j.exportId}
+                          {j.attempt > 0 ? ` · #${j.attempt}` : ""}
+                        </span>
+                        {j.route && (
+                          <span className="agent-tag">
+                            {j.route === "tui-push" ? "TUI" : "ヘッドレス"}
+                          </span>
+                        )}
                       </div>
                       <p className="agent-sub mono">
-                        {agent.command}
-                        {agent.cwd ? ` — ${agent.cwd}` : ""}
+                        {j.pageUrls[0] || j.project || j.targetKey}
+                        {j.executedCommand ? ` — ${j.executedCommand}` : ""}
                       </p>
+                      {(j.error || j.replySummary) && (
+                        <p className={"job-summary" + (j.error ? " is-error" : "")}>
+                          {j.error || j.replySummary}
+                        </p>
+                      )}
                     </div>
-                    {isHere ? (
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void selectAgent(null)}
-                      >
-                        解除
-                      </button>
-                    ) : (
-                      <button
-                        className="btn primary"
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void selectAgent(agent.id)}
-                      >
-                        <Link2 size={15} />
-                        接続
-                      </button>
-                    )}
+                    <div className="binding-row-actions">
+                      {(j.status === "failed" || j.status === "cancelled") && onRetryJob && (
+                        <button
+                          type="button"
+                          className="btn primary binding-mini-btn"
+                          onClick={() => void onRetryJob(j.id)}
+                        >
+                          <RotateCcw size={12} />
+                          再送
+                        </button>
+                      )}
+                      {isActiveJob(j) && onCancelJob && (
+                        <button
+                          type="button"
+                          className="btn binding-mini-btn"
+                          onClick={() => void onCancelJob(j.id)}
+                        >
+                          <X size={12} />
+                          キャンセル
+                        </button>
+                      )}
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="agent-empty">
-              接続中の TUI
-              はまだありません。下のコマンドで対象リポジトリから起動すると自動でここに表示されます。
-            </p>
-          )}
-        </section>
+                ))}
+              </div>
+            ) : (
+              <p className="agent-empty">
+                {jobFilter === "active"
+                  ? "現在進行中・待機中のジョブはありません。"
+                  : "送信履歴はまだありません。プロンプト出力から Agent に送信するとここに表示されます。"}
+              </p>
+            )}
+          </section>
+        )}
 
-        <section className="agent-section">
-          <div className="agent-cmd-head">
-            <h3 className="with-icon">
-              <Terminal size={14} /> TUI の起動コマンド
-            </h3>
-            <div className="agent-cli-tabs" role="tablist" aria-label="Agent CLI">
-              {AGENT_CLIS.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  role="tab"
-                  aria-selected={cli === item}
-                  onClick={() => {
-                    setCli(item);
-                    setCopied("");
-                  }}
-                >
-                  {item}
-                </button>
-              ))}
+        <details className="agent-setup-details">
+          <summary>
+            <Terminal size={13} /> TUI 起動コマンド・MCP セットアップ
+          </summary>
+          <div className="agent-setup-body">
+            <div className="agent-cmd-head">
+              <span className="agent-sub">対象リポジトリで起動すると自動で紐付けと連動します</span>
+              <div className="agent-cli-tabs" role="tablist" aria-label="Agent CLI">
+                {AGENT_CLIS.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    role="tab"
+                    aria-selected={cli === item}
+                    onClick={() => {
+                      setCli(item);
+                      setCopied("");
+                    }}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-          <div className="agent-cmd-box">
-            <code className="mono">{launchCmd}</code>
-            <button
-              className="btn"
-              type="button"
-              onClick={() => void copyCommand(launchCmd, "起動コマンドをコピーしました。")}
-            >
-              <ClipboardCopy size={14} />
-              コピー
-            </button>
-          </div>
-          <details>
-            <summary>初回のみ：MCP サーバーの登録方法</summary>
-            <p>
-              各 Agent（codex / claude / agy）の MCP 設定に <code>scope</code> サーバーとして{" "}
-              <code>node /path/to/scope/scripts/scope-mcp.mjs</code> を登録してください。登録後は{" "}
-              <code>get_export</code> で本文と PNG を自動で受け取り、
-              <code>report_feedback_status</code> でカンバンを「対応中 → 完了」に更新します。
+            <div className="agent-cmd-box">
+              <code className="mono">{launchCmd}</code>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => void copyText(launchCmd, "起動コマンドをコピーしました。")}
+              >
+                <ClipboardCopy size={14} />
+                コピー
+              </button>
+            </div>
+            <p className="help">
+              MCP 設定に <code>scope</code> サーバー（
+              <code>node /path/to/scope/scripts/scope-mcp.mjs</code>
+              ）を登録すると、<code>register_agent</code> / <code>get_export</code> /{" "}
+              <code>verify_export</code> / <code>report_feedback_status</code> が利用できます。
             </p>
-          </details>
-        </section>
+          </div>
+        </details>
 
         {copied && (
           <p className="feedback-msg" role="status">

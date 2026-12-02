@@ -1,25 +1,15 @@
 import { RotateCcw, Save } from "lucide-react";
-import type { ResponsiveDevice } from "../../lib/responsive";
+import { useBoardStore } from "../../store/boardStore";
 
-type ResponsiveDeviceBarProps = {
-  devices: ResponsiveDevice[];
-  activeIds: string[];
-  differsFromDefault: boolean;
-  savedDefaultMsg: boolean;
-  onToggleDevice: (id: string) => void;
-  onSaveAsDefault: () => void;
-  onResetDefaults: () => void;
-};
+export function ResponsiveDeviceBar() {
+  const devices = useBoardStore((s) => s.catalogDevices);
+  const activeIds = useBoardStore((s) => s.activeResponsiveIds);
+  const differsFromDefault = useBoardStore((s) => s.differsFromDefault);
+  const savedDefaultMsg = useBoardStore((s) => s.savedDefaultMsg);
+  const toggleResponsiveDevice = useBoardStore((s) => s.toggleResponsiveDevice);
+  const saveAsDefaultDevices = useBoardStore((s) => s.saveAsDefaultDevices);
+  const resetBoardDevices = useBoardStore((s) => s.resetBoardDevices);
 
-export function ResponsiveDeviceBar({
-  devices,
-  activeIds,
-  differsFromDefault,
-  savedDefaultMsg,
-  onToggleDevice,
-  onSaveAsDefault,
-  onResetDefaults,
-}: ResponsiveDeviceBarProps) {
   return (
     <div className="responsive-device-bar" aria-label="このワークスペースの表示端末">
       <span className="responsive-device-label">表示端末</span>
@@ -33,7 +23,7 @@ export function ResponsiveDeviceBar({
               className={"responsive-device-chip" + (on ? " on" : "")}
               aria-pressed={on}
               data-device-chip={device.id}
-              onClick={() => onToggleDevice(device.id)}
+              onClick={() => toggleResponsiveDevice(device.id)}
             >
               <strong>{device.name}</strong>
               <span>
@@ -50,7 +40,7 @@ export function ResponsiveDeviceBar({
               type="button"
               className="responsive-device-action"
               title="この選択を他のワークスペースの初期表示にも使う"
-              onClick={onSaveAsDefault}
+              onClick={saveAsDefaultDevices}
             >
               <Save size={12} />
               標準として保存
@@ -59,7 +49,7 @@ export function ResponsiveDeviceBar({
               type="button"
               className="responsive-device-action"
               title="標準の端末セットに戻す"
-              onClick={onResetDefaults}
+              onClick={resetBoardDevices}
             >
               <RotateCcw size={12} />
               標準に戻す

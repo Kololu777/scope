@@ -34,6 +34,7 @@ Options:
   --port <port>           Local Scope port (default: $SCOPE_PORT or 5173)
   --url <url>             Local Scope base URL (overrides --port)
   --label <name>          Optional label shown in Scope's Agent picker
+  --binding <id>          Bind directly to a registered Scope binding ID
   --submit-delay <sec>    Delay between paste and Enter (default: 0.08)
   --plain                 Send raw text instead of bracketed paste
   -h, --help              Show this help
@@ -45,6 +46,7 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
         "port": int(os.environ.get("SCOPE_PORT", "5173")),
         "url": os.environ.get("SCOPE_URL", ""),
         "label": "",
+        "binding": "",
         "submit_delay": 0.08,
         "bracketed_paste": True,
     }
@@ -66,6 +68,10 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
             continue
         if arg == "--label" and i + 1 < len(argv):
             opts["label"] = argv[i + 1]
+            i += 2
+            continue
+        if arg == "--binding" and i + 1 < len(argv):
+            opts["binding"] = argv[i + 1]
             i += 2
             continue
         if arg == "--submit-delay" and i + 1 < len(argv):
@@ -232,13 +238,28 @@ def main() -> int:
     inject_r, inject_w = os.pipe()
     stop_event = threading.Event()
 
+    base_name = os.path.basename(cmd[0])
+    lower_name = base_name.lower()
+    agent_kind = (
+        "claude-code"
+        if "claude" in lower_name
+        else "codex"
+        if "codex" in lower_name
+        else "agy"
+        if "agy" in lower_name
+        else ""
+    )
     query = {
-        "name": os.path.basename(cmd[0]),
+        "name": base_name,
         "command": " ".join(cmd),
         "cwd": os.getcwd(),
         "pid": str(pid),
         "label": opts["label"],
     }
+    if opts["binding"]:
+        query["bindingId"] = opts["binding"]
+    if agent_kind:
+        query["agentKind"] = agent_kind
     thread = threading.Thread(
         target=sse_worker,
         args=(

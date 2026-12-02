@@ -1,5 +1,5 @@
 import { verificationDiffLabel } from "../../../server/verification.mjs";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useViewState } from "../common/WorkspaceView";
 import {
   AlertTriangle,
@@ -25,133 +25,87 @@ import {
 import {
   boardMarkLabel,
   diagnosticKey,
+  inFeedbackView,
   letter,
   names,
-  statusOf,
   statusLabels,
+  statusOf,
 } from "../../lib/model";
-import type {
-  Board,
-  DiagnosticItem,
-  InspectCapability,
-  Mark,
-  Measure,
-  Variant,
-} from "../../lib/model";
-import { icons } from "./DrawingTools";
+import { sameSize } from "../../lib/responsive";
+import { downloadRegressionSpec } from "../../lib/testExport";
+import { useBoardStore } from "../../store/boardStore";
+import { inspectCapabilityLabel } from "../../store/derived";
+import { selectedDiagnosticKeysFor } from "../../store/diagnosticsSlice";
 import { FeedbackFilter } from "../common/FeedbackFilter";
-import { inFeedbackView, type FeedbackView } from "../../lib/model";
-import { sameSize, type ResponsiveDevice } from "../../lib/responsive";
-type Props = {
-  guide?: ReactNode;
-  board: Board;
-  current: Variant;
-  tab: "notes" | "diagnostics";
-  markId: string | null;
-  activeMeasure: Measure | null;
-  layoutError: string;
-  inspectMode?: boolean;
-  inspectCapability?: InspectCapability;
-  diagnostics?: DiagnosticItem[];
-  selectedDiagnosticKeys?: Set<string>;
-  hoveredDiagnosticKey?: string | null;
-  diagnosing?: boolean;
-  verifyingId?: string | null;
-  responsive?: boolean;
-  responsiveDevices?: ResponsiveDevice[];
-  activeDeviceIds?: string[];
-  onClose: () => void;
-  onNotes: () => void;
-  onDiagnostics: () => void;
-  onClearMeasure?: () => void;
-  onSnapshotVariant?: () => void;
-  onEditVariant?: () => void;
-  onRunDiagnostics?: () => void;
-  onEdit: (m: Mark) => void;
-  onDelete: (id: string) => void;
-  onResolve: (m: Mark) => void;
-  onVerify?: (m: Mark) => void;
-  onCompare?: (m: Mark) => void;
-  view: FeedbackView;
-  onView: (v: FeedbackView) => void;
-  onKanban: () => void;
-  onAnnotate: (m: Measure) => void;
-  onAnnotateDiagnostic?: (d: DiagnosticItem) => void;
-  onToggleDiagnosticSelect?: (d: DiagnosticItem) => void;
-  onSelectDiagnostics?: (keys: string[]) => void;
-  onHoverDiagnostic?: (key: string | null) => void;
-  onCopyDiagnosticsPrompt?: (items: DiagnosticItem[]) => void;
-  onExportDiagnosticsPrompt?: (items: DiagnosticItem[]) => void;
-  onExportTest?: (m: Mark) => void;
-  prefer: (id: string | null) => void;
-};
-export function Inspector({
-  guide,
-  board,
-  current,
-  tab,
-  markId,
-  activeMeasure,
-  layoutError,
-  inspectMode = false,
-  inspectCapability = { state: "loading", source: null },
-  diagnostics = [],
-  selectedDiagnosticKeys,
-  hoveredDiagnosticKey = null,
-  diagnosing = false,
-  verifyingId = null,
-  responsive = false,
-  responsiveDevices = [],
-  activeDeviceIds = [],
-  onClose,
-  onNotes,
-  onDiagnostics,
-  onClearMeasure,
-  onSnapshotVariant,
-  onEditVariant,
-  onRunDiagnostics,
-  onEdit,
-  onDelete,
-  onResolve,
-  onVerify,
-  onCompare,
-  view,
-  onView,
-  onKanban,
-  onAnnotate,
-  onAnnotateDiagnostic,
-  onToggleDiagnosticSelect,
-  onSelectDiagnostics,
-  onHoverDiagnostic,
-  onCopyDiagnosticsPrompt,
-  onExportDiagnosticsPrompt,
-  onExportTest,
-  prefer,
-}: Props) {
+import { icons } from "./DrawingTools";
+
+export function Inspector() {
+  const renderGuide = useBoardStore((s) => s.renderGuide);
+  const board = useBoardStore((s) => s.board);
+  const config = useBoardStore((s) => s.config);
+  const current = useBoardStore((s) => s.current);
+  const activeSurface = useBoardStore((s) => s.activeSurface);
+  const tab = useBoardStore((s) => s.tab);
+  const markId = useBoardStore((s) => s.markId);
+  const view = useBoardStore((s) => s.feedbackView);
+  const measure = useBoardStore((s) => s.measure);
+  const layoutError = useBoardStore((s) => s.layoutError);
+  const inspectMode = useBoardStore((s) => s.inspectMode);
+  const inspectCapability = useBoardStore((s) => s.activeInspectCap);
+  const diagnosticsByVariant = useBoardStore((s) => s.diagnosticsByVariant);
+  const selectedDiagByVariant = useBoardStore((s) => s.selectedDiagByVariant);
+  const hoveredDiagnosticKey = useBoardStore((s) => s.hoveredDiagKey);
+  const diagnosingId = useBoardStore((s) => s.diagnosingId);
+  const verifyingId = useBoardStore((s) => s.verifyingId);
+  const responsive = useBoardStore((s) => s.isResponsiveCanvas);
+  const responsiveDevices = useBoardStore((s) => s.catalogDevices);
+  const activeDeviceIds = useBoardStore((s) => s.activeResponsiveIds);
+
+  const setInspector = useBoardStore((s) => s.setInspector);
+  const setTab = useBoardStore((s) => s.setTab);
+  const openDiagnosticsTab = useBoardStore((s) => s.openDiagnosticsTab);
+  const filterFeedback = useBoardStore((s) => s.filterFeedback);
+  const setModal = useBoardStore((s) => s.setModal);
+  const prefer = useBoardStore((s) => s.prefer);
+  const clearMeasure = useBoardStore((s) => s.clearMeasure);
+  const annotateElement = useBoardStore((s) => s.annotateElement);
+  const snapshotVariant = useBoardStore((s) => s.snapshotVariant);
+  const runDiagnostics = useBoardStore((s) => s.runDiagnostics);
+  const editMark = useBoardStore((s) => s.editMark);
+  const deleteMark = useBoardStore((s) => s.deleteMark);
+  const verifyMark = useBoardStore((s) => s.verifyMark);
+  const annotateDiagnostic = useBoardStore((s) => s.annotateDiagnostic);
+  const toggleDiagnosticSelect = useBoardStore((s) => s.toggleDiagnosticSelect);
+  const setDiagnosticSelection = useBoardStore((s) => s.setDiagnosticSelection);
+  const setHoveredDiagKey = useBoardStore((s) => s.setHoveredDiagKey);
+  const copyDiagnosticsPrompt = useBoardStore((s) => s.copyDiagnosticsPrompt);
+  const exportDiagnosticsPrompt = useBoardStore((s) => s.exportDiagnosticsPrompt);
+
+  const guide = renderGuide?.(current);
+  const activeMeasure = measure?.id === current.id ? measure.value : null;
+  const diagnostics = diagnosticsByVariant[current.id] ?? [];
+  const selectedDiagnosticKeys = useMemo(
+    () => selectedDiagnosticKeysFor(diagnosticsByVariant, selectedDiagByVariant, current.id),
+    [diagnosticsByVariant, selectedDiagByVariant, current.id],
+  );
+  const diagnosing = diagnosingId === current.id;
+
   const [filter, setFilter] = useViewState("inspector.scope", guide ? "current" : "all");
   const visible = board.marks.filter((m) => inFeedbackView(m, view));
   const listed = visible.filter((m) => filter === "all" || m.variant === current.id);
-  const activeIndex = board.variants.indexOf(current),
-    preferred = board.variants.find((v) => v.id === board.preferred);
+  const activeIndex = board.variants.indexOf(current);
+  const preferred = board.variants.find((v) => v.id === board.preferred);
   const listedDiagnostics = diagnostics.slice(0, 20);
   const errorDiagnostics = listedDiagnostics.filter((d) => d.severity === "error");
   const selectedDiagnostics = listedDiagnostics.filter((d) =>
-    selectedDiagnosticKeys ? selectedDiagnosticKeys.has(diagnosticKey(d)) : true,
+    selectedDiagnosticKeys.has(diagnosticKey(d)),
   );
   const [layoutOpen, setLayoutOpen] = useState(false);
   useEffect(() => {
     if (activeMeasure || inspectMode || layoutError) setLayoutOpen(true);
   }, [activeMeasure, inspectMode, layoutError]);
-  const capLabel =
-    inspectCapability.state === "ready"
-      ? inspectCapability.source === "snapshot"
-        ? "DOM マップ"
-        : inspectCapability.source === "bridge"
-          ? "ブリッジ接続"
-          : "同一オリジン"
-      : inspectCapability.state === "unavailable"
-        ? "DOM 未接続"
-        : "確認中…";
+  const capLabel = inspectCapabilityLabel(inspectCapability, true);
+
   return (
     <aside
       className="inspector"
@@ -167,7 +121,7 @@ export function Inspector({
           className="icon tiny"
           aria-label="インスペクターを閉じる"
           title="インスペクターを閉じる"
-          onClick={onClose}
+          onClick={() => setInspector(false)}
         >
           <PanelRight />
         </button>
@@ -201,17 +155,15 @@ export function Inspector({
                     <Code2 size={15} />
                     {activeMeasure.tag}
                   </div>
-                  {onClearMeasure && (
-                    <button
-                      type="button"
-                      className="icon tiny"
-                      aria-label="解析結果をクリア"
-                      title="解析結果をクリア"
-                      onClick={onClearMeasure}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="icon tiny"
+                    aria-label="解析結果をクリア"
+                    title="解析結果をクリア"
+                    onClick={clearMeasure}
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
                 <code>{activeMeasure.selector}</code>
                 <dl>
@@ -235,7 +187,7 @@ export function Inspector({
                       </div>
                     ))}
                 </dl>
-                <button className="btn full" onClick={() => onAnnotate(activeMeasure)}>
+                <button className="btn full" onClick={() => annotateElement(activeMeasure)}>
                   <Plus size={15} />
                   この要素に注釈
                 </button>
@@ -244,18 +196,22 @@ export function Inspector({
               <div className="layout-unavailable">
                 <p>別オリジン・ブリッジ未接続のため直接 DOM を読み取れません。</p>
                 <div className="layout-unavailable-actions">
-                  {onSnapshotVariant && (
-                    <button type="button" className="btn primary" onClick={onSnapshotVariant}>
-                      <Camera size={13} />
-                      静止画＋DOM 解析に切替
-                    </button>
-                  )}
-                  {onEditVariant && (
-                    <button type="button" className="btn" onClick={onEditVariant}>
-                      <Code2 size={13} />
-                      ブリッジ設定
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => activeSurface && void snapshotVariant(activeSurface)}
+                  >
+                    <Camera size={13} />
+                    静止画＋DOM 解析に切替
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setModal({ type: "variant", variant: current })}
+                  >
+                    <Code2 size={13} />
+                    ブリッジ設定
+                  </button>
                 </div>
               </div>
             ) : (
@@ -270,11 +226,15 @@ export function Inspector({
         )}
       </section>
       <div className="side-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "notes"} onClick={onNotes}>
+        <button role="tab" aria-selected={tab === "notes"} onClick={() => setTab("notes")}>
           <MessageSquare />
           注釈 <span>{filter === "all" ? visible.length : listed.length}</span>
         </button>
-        <button role="tab" aria-selected={tab === "diagnostics"} onClick={onDiagnostics}>
+        <button
+          role="tab"
+          aria-selected={tab === "diagnostics"}
+          onClick={() => openDiagnosticsTab()}
+        >
           <Stethoscope />
           診断{diagnostics.length > 0 && <span>{diagnostics.length}</span>}
         </button>
@@ -298,8 +258,8 @@ export function Inspector({
               </label>
             </div>
             <div className="feedback-controls">
-              <FeedbackFilter value={view} onChange={onView} />
-              <button className="open-kanban" onClick={onKanban}>
+              <FeedbackFilter value={view} onChange={filterFeedback} />
+              <button className="open-kanban" onClick={() => setModal({ type: "kanban" })}>
                 カンバン
               </button>
             </div>
@@ -318,9 +278,7 @@ export function Inspector({
                   <div className="note-row" key={m.id}>
                     <button
                       className={"note-card " + (markId === m.id ? "active" : "")}
-                      onClick={() => {
-                        onEdit(m);
-                      }}
+                      onClick={() => editMark(m)}
                     >
                       <div className="note-meta">
                         <span className="note-number" style={{ background: m.color }}>
@@ -367,7 +325,7 @@ export function Inspector({
                         </span>
                         <button
                           type="button"
-                          onClick={() => (onCompare ? onCompare(m) : onKanban())}
+                          onClick={() => setModal({ type: "kanban", compareMarkId: m.id })}
                         >
                           比較を見る
                         </button>
@@ -375,36 +333,36 @@ export function Inspector({
                     )}
                     <div className="note-workflow">
                       <span>{statusLabels[statusOf(m)]}</span>
-                      {onVerify && (m.lastExportId || m.verification) && (
+                      {(m.lastExportId || m.verification) && (
                         <button
                           type="button"
                           disabled={verifyingId === m.id}
                           title="修正後の画面を再撮影して Before/After 差分を検証"
-                          onClick={() => onVerify(m)}
+                          onClick={() => void verifyMark(m)}
                         >
                           <RefreshCw size={12} />
                           {verifyingId === m.id ? "検証中…" : "After 検証"}
                         </button>
                       )}
-                      {onExportTest && (
-                        <button
-                          type="button"
-                          title="この注釈から Playwright 回帰テスト (.spec.ts) を書き出す"
-                          onClick={() => onExportTest(m)}
-                        >
-                          <FileCode2 size={12} />
-                          .spec.ts
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        title="この注釈から Playwright 回帰テスト (.spec.ts) を書き出す"
+                        onClick={() => downloadRegressionSpec(board, m, config.viewport)}
+                      >
+                        <FileCode2 size={12} />
+                        .spec.ts
+                      </button>
                       {statusOf(m) === "done" && (
-                        <button onClick={() => onResolve(m)}>対応内容を編集</button>
+                        <button onClick={() => setModal({ type: "resolution", mark: m })}>
+                          対応内容を編集
+                        </button>
                       )}
                     </div>
                     <button
                       className="icon tiny note-delete"
                       aria-label={"注釈 #" + m.num + " を削除"}
                       title="この注釈を削除"
-                      onClick={() => onDelete(m.id)}
+                      onClick={() => deleteMark(m.id)}
                     >
                       <Trash2 />
                     </button>
@@ -429,50 +387,50 @@ export function Inspector({
               <h3>画面の自動診断</h3>
               <span className="letter">{letter(activeIndex)}</span>
             </div>
-            {onRunDiagnostics && (
-              <button
-                type="button"
-                className="btn full diag-run-btn"
-                disabled={diagnosing}
-                onClick={onRunDiagnostics}
-              >
-                <Stethoscope size={14} />
-                {diagnosing ? "Console / Network / A11y を診断中…" : "この画面を診断"}
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn full diag-run-btn"
+              disabled={diagnosing}
+              onClick={() => activeSurface && void runDiagnostics(activeSurface)}
+            >
+              <Stethoscope size={14} />
+              {diagnosing ? "Console / Network / A11y を診断中…" : "この画面を診断"}
+            </button>
             {listedDiagnostics.length > 0 ? (
               <>
-                {onSelectDiagnostics && (
-                  <div className="diag-select-bar" role="group" aria-label="診断の一括選択">
-                    {errorDiagnostics.length > 0 && (
-                      <button
-                        type="button"
-                        className="diag-select-chip"
-                        onClick={() => onSelectDiagnostics(errorDiagnostics.map(diagnosticKey))}
-                      >
-                        Error のみ ({errorDiagnostics.length})
-                      </button>
-                    )}
+                <div className="diag-select-bar" role="group" aria-label="診断の一括選択">
+                  {errorDiagnostics.length > 0 && (
                     <button
                       type="button"
                       className="diag-select-chip"
-                      onClick={() => onSelectDiagnostics(listedDiagnostics.map(diagnosticKey))}
+                      onClick={() =>
+                        setDiagnosticSelection(current.id, errorDiagnostics.map(diagnosticKey))
+                      }
                     >
-                      すべて選択
+                      Error のみ ({errorDiagnostics.length})
                     </button>
-                    <button
-                      type="button"
-                      className="diag-select-chip"
-                      onClick={() => onSelectDiagnostics([])}
-                    >
-                      解除
-                    </button>
-                  </div>
-                )}
+                  )}
+                  <button
+                    type="button"
+                    className="diag-select-chip"
+                    onClick={() =>
+                      setDiagnosticSelection(current.id, listedDiagnostics.map(diagnosticKey))
+                    }
+                  >
+                    すべて選択
+                  </button>
+                  <button
+                    type="button"
+                    className="diag-select-chip"
+                    onClick={() => setDiagnosticSelection(current.id, [])}
+                  >
+                    解除
+                  </button>
+                </div>
                 <ul className="diagnostics-list">
                   {listedDiagnostics.map((d, idx) => {
                     const key = diagnosticKey(d);
-                    const checked = selectedDiagnosticKeys ? selectedDiagnosticKeys.has(key) : true;
+                    const checked = selectedDiagnosticKeys.has(key);
                     const hovered = hoveredDiagnosticKey === key;
                     return (
                       <li
@@ -483,18 +441,16 @@ export function Inspector({
                           (checked ? " is-selected" : "") +
                           (hovered ? " is-hovered" : "")
                         }
-                        onMouseEnter={() => onHoverDiagnostic?.(key)}
-                        onMouseLeave={() => onHoverDiagnostic?.(null)}
+                        onMouseEnter={() => setHoveredDiagKey(key)}
+                        onMouseLeave={() => setHoveredDiagKey(null)}
                       >
                         <div className="diag-item-head">
                           <label className="diag-item-check">
-                            {onToggleDiagnosticSelect && (
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => onToggleDiagnosticSelect(d)}
-                              />
-                            )}
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleDiagnosticSelect(current.id, d)}
+                            />
                             <span className="diag-tag">
                               {d.severity} / {d.kind}
                             </span>
@@ -502,15 +458,13 @@ export function Inspector({
                               <span className="diag-nodom-badge">DOMなし</span>
                             )}
                           </label>
-                          {onAnnotateDiagnostic && (
-                            <button
-                              type="button"
-                              title="補足コメント付きの四角形注釈として追加"
-                              onClick={() => onAnnotateDiagnostic(d)}
-                            >
-                              注釈にする
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            title="補足コメント付きの四角形注釈として追加"
+                            onClick={() => annotateDiagnostic(current.id, d)}
+                          >
+                            注釈にする
+                          </button>
                         </div>
                         <p>{d.message}</p>
                         {d.selector && <code>{d.selector}</code>}
@@ -531,39 +485,33 @@ export function Inspector({
           </>
         )}
       </div>
-      {tab === "diagnostics" &&
-        listedDiagnostics.length > 0 &&
-        (onCopyDiagnosticsPrompt || onExportDiagnosticsPrompt) && (
-          <div className="diag-prompt-dock" aria-label="診断プロンプト出力">
-            <div className="diag-prompt-dock-summary">
-              <strong>{selectedDiagnostics.length} 件</strong>を選択中（注釈・カンバン非破壊）
-            </div>
-            <div className="diag-prompt-dock-actions">
-              {onCopyDiagnosticsPrompt && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={selectedDiagnostics.length === 0}
-                  onClick={() => onCopyDiagnosticsPrompt(selectedDiagnostics)}
-                >
-                  <Copy size={13} />
-                  即コピー
-                </button>
-              )}
-              {onExportDiagnosticsPrompt && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={selectedDiagnostics.length === 0}
-                  onClick={() => onExportDiagnosticsPrompt(selectedDiagnostics)}
-                >
-                  <Terminal size={13} />
-                  確認・送信
-                </button>
-              )}
-            </div>
+      {tab === "diagnostics" && listedDiagnostics.length > 0 && (
+        <div className="diag-prompt-dock" aria-label="診断プロンプト出力">
+          <div className="diag-prompt-dock-summary">
+            <strong>{selectedDiagnostics.length} 件</strong>を選択中（注釈・カンバン非破壊）
           </div>
-        )}
+          <div className="diag-prompt-dock-actions">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={selectedDiagnostics.length === 0}
+              onClick={() => void copyDiagnosticsPrompt(current, selectedDiagnostics)}
+            >
+              <Copy size={13} />
+              即コピー
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={selectedDiagnostics.length === 0}
+              onClick={() => exportDiagnosticsPrompt(current.id, selectedDiagnostics)}
+            >
+              <Terminal size={13} />
+              確認・送信
+            </button>
+          </div>
+        </div>
+      )}
       <div className="decision">
         <h3>
           <Star size={15} />

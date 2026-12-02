@@ -1,21 +1,13 @@
 import { CloudUpload, Keyboard } from "lucide-react";
-import type { PwJobEvent } from "../../lib/pwClient";
+import { useBoardStore } from "../../store/boardStore";
 
-type BoardStatusBarProps = {
-  saved: boolean;
-  variantCount: number;
-  markCount: number;
-  pwJob: PwJobEvent | null;
-  onOpenShortcuts: () => void;
-};
+export function BoardStatusBar() {
+  const saved = useBoardStore((s) => s.saved);
+  const variantCount = useBoardStore((s) => s.board.variants.length);
+  const markCount = useBoardStore((s) => s.visibleMarks.length);
+  const pwJob = useBoardStore((s) => s.pwJob);
+  const setModal = useBoardStore((s) => s.setModal);
 
-export function BoardStatusBar({
-  saved,
-  variantCount,
-  markCount,
-  pwJob,
-  onOpenShortcuts,
-}: BoardStatusBarProps) {
   return (
     <footer className="statusbar">
       <span>
@@ -40,7 +32,7 @@ export function BoardStatusBar({
           </>
         )}
       </span>
-      <button onClick={onOpenShortcuts}>
+      <button onClick={() => setModal({ type: "keys" })}>
         <Keyboard size={14} />
         ショートカット <kbd>?</kbd>
       </button>

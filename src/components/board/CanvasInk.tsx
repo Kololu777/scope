@@ -45,8 +45,11 @@ export function CanvasInk({
         view={emptyView}
         inspect={false}
         measurement={null}
-        onInspect={() => {}}
-        onCreate={(kind, a, b) => ink.onCreate(kind, fromScreen(a), fromScreen(b))}
+        onCreate={
+          ink.onCreate
+            ? (kind, a, b) => ink.onCreate!(kind, fromScreen(a), fromScreen(b))
+            : undefined
+        }
         onConnect={
           ink.onConnect
             ? (fromPart, tip, toPart, box, boxKind) =>

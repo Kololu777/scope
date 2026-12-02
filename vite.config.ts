@@ -184,6 +184,13 @@ export default defineConfig({
     fs: {
       deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.scope-local/**", "**/pw-auth/**"],
     },
-    watch: { ignored: ["**/.scope-local/**"] },
+    watch: {
+      ignored: [
+        "**/.scope-local/**",
+        "**/archive/**",
+        "**/test-results/**",
+        "**/playwright-report/**",
+      ],
+    },
   },
 });

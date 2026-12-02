@@ -1,9 +1,35 @@
+import {
+  connectorEndpoints,
+  isConnectorShape,
+  markContentFingerprint,
+  moveKanbanCard,
+  nextMarkNumber,
+  orderedFeedback,
+  rayBoxEdge,
+  removeMarkShape,
+  renumberBodyMarkRefs,
+  statusOf,
+  syncMarkConnectors,
+} from "../../server/board-ops.mjs";
 import { reconcileFeedback, type FeedbackResolution } from "./releasedFeedback";
 import type { Point, Rect, Size } from "./geometry";
 import type { GenreIcon } from "./genre-icons";
 import type { ResponsiveDevice } from "./responsive";
 
 export type { Point, Rect, Size };
+export {
+  connectorEndpoints,
+  isConnectorShape,
+  markContentFingerprint,
+  moveKanbanCard,
+  nextMarkNumber,
+  orderedFeedback,
+  rayBoxEdge,
+  removeMarkShape,
+  renumberBodyMarkRefs,
+  statusOf,
+  syncMarkConnectors,
+};
 
 export const tools = ["select", "rectangle", "comment", "arrow", "ellipse", "text"] as const;
 export type Tool = (typeof tools)[number];
@@ -15,28 +41,6 @@ export const statusLabels = {
   done: "完了",
 } as const;
 export type WorkStatus = keyof typeof statusLabels;
-export function statusOf(mark: Mark): WorkStatus {
-  return mark.status ?? (mark.resolution ? "done" : "todo");
-}
-export function markContentFingerprint(mark: Mark): string {
-  return JSON.stringify([
-    mark.body,
-    mark.color,
-    mark.start,
-    mark.end,
-    mark.extra ?? [],
-    mark.target?.selector ?? null,
-  ]);
-}
-export function renumberBodyMarkRefs(body: string, oldNum: number, newNum: number): string {
-  if (!body || oldNum === newNum) return body;
-  const re = new RegExp(`(^|[^\\d#])(#?)${oldNum}(-\\d+)?(?=[^\\d-]|$)`, "g");
-  return body.replace(re, (_m, lead: string, hash: string, suffix?: string) => {
-    // Only rewrite explicit `#N` or `N-k` part references so plain numbers in prose stay intact.
-    if (!hash && !suffix) return `${lead}${oldNum}`;
-    return `${lead}${hash}${newNum}${suffix ?? ""}`;
-  });
-}
 export const feedbackViews = {
   open: "未完了のみ",
   todo: "未出力のみ",
@@ -145,61 +149,6 @@ export type Shape = {
   fromPart?: number;
   toPart?: number;
 };
-export function isConnectorShape(shape: Shape): boolean {
-  return shape.kind === "arrow" && shape.fromPart !== undefined && shape.toPart !== undefined;
-}
-/** Ray from box center toward `target`, intersecting the rectangle or ellipse boundary. */
-export function rayBoxEdge(box: { start: Point; end: Point; kind?: string }, target: Point): Point {
-  const minX = Math.min(box.start.x, box.end.x);
-  const maxX = Math.max(box.start.x, box.end.x);
-  const minY = Math.min(box.start.y, box.end.y);
-  const maxY = Math.max(box.start.y, box.end.y);
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const dx = target.x - cx;
-  const dy = target.y - cy;
-  const hw = Math.max(1e-6, (maxX - minX) / 2);
-  const hh = Math.max(1e-6, (maxY - minY) / 2);
-  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return { x: maxX, y: cy };
-  const scale =
-    box.kind === "ellipse"
-      ? 1 / Math.hypot(dx / hw, dy / hh)
-      : 1 / Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh);
-  return { x: cx + dx * scale, y: cy + dy * scale };
-}
-export function connectorEndpoints(
-  a: { start: Point; end: Point; kind?: string },
-  b: { start: Point; end: Point; kind?: string },
-): { start: Point; end: Point } {
-  const bcx = (b.start.x + b.end.x) / 2;
-  const bcy = (b.start.y + b.end.y) / 2;
-  const start = rayBoxEdge(a, { x: bcx, y: bcy });
-  const end = rayBoxEdge(b, start);
-  return { start, end };
-}
-function partSpan(
-  mark: { start: Point; end: Point; kind?: string; extra?: Shape[] },
-  part: number,
-): { start: Point; end: Point; kind?: string } | undefined {
-  return part === 0 ? mark : mark.extra?.[part - 1];
-}
-/** Recomputes start/end of every linked connector arrow so connectors follow moved/resized boxes. */
-export function syncMarkConnectors<
-  T extends { start: Point; end: Point; kind?: string; extra?: Shape[] },
->(mark: T): T {
-  if (!mark.extra?.some(isConnectorShape)) return mark;
-  return {
-    ...mark,
-    extra: mark.extra.map((s) => {
-      if (!isConnectorShape(s)) return s;
-      const from = partSpan(mark, s.fromPart!);
-      const to = partSpan(mark, s.toPart!);
-      if (!from || !to) return s;
-      const { start, end } = connectorEndpoints(from, to);
-      return { ...s, start, end };
-    }),
-  };
-}
 /** Display label for part `partIndex` (0 = main, i+1 = extra[i]), skipping auto-linked connector arrows. */
 export function displayPartLabel(
   mark: { num: number; extra?: Shape[] },
@@ -212,32 +161,6 @@ export function displayPartLabel(
     if (i + 1 === partIndex) return partLabel(mark.num, visibleIdx);
   }
   return partLabel(mark.num, partIndex);
-}
-/** Removes extra[extraIndex], drops connectors attached to it, and remaps remaining connector indices. */
-export function removeMarkShape(mark: Mark, extraIndex: number): Shape[] | undefined {
-  const extra = mark.extra;
-  if (!extra || extraIndex < 0 || extraIndex >= extra.length) return extra;
-  const removedPart = extraIndex + 1;
-  const kept: { shape: Shape; oldPart: number }[] = [];
-  extra.forEach((shape, i) => {
-    const part = i + 1;
-    if (part === removedPart) return;
-    if (isConnectorShape(shape) && (shape.fromPart === removedPart || shape.toPart === removedPart))
-      return;
-    kept.push({ shape, oldPart: part });
-  });
-  const partMap = new Map<number, number>([[0, 0]]);
-  kept.forEach((item, newIdx) => partMap.set(item.oldPart, newIdx + 1));
-  const remapped = kept.map(({ shape }) =>
-    isConnectorShape(shape)
-      ? {
-          ...shape,
-          fromPart: partMap.get(shape.fromPart!) ?? shape.fromPart,
-          toPart: partMap.get(shape.toPart!) ?? shape.toPart,
-        }
-      : shape,
-  );
-  return remapped.length ? syncMarkConnectors({ ...mark, extra: remapped }).extra : undefined;
 }
 export type Mark = {
   id: string;
@@ -304,37 +227,6 @@ export type Board = {
   appliedAgentUpdates?: string[];
   previewDefaultsRevision?: string;
 };
-export function orderedFeedback(board: Board) {
-  const ranks = new Map((board.kanbanOrder ?? []).map((id, i) => [id, i]));
-  return [...board.marks].sort(
-    (a, b) => (ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size),
-  );
-}
-export function moveKanbanCard(
-  board: Board,
-  id: string,
-  status: WorkStatus,
-  beforeId: string | null = null,
-): Board {
-  const mark = board.marks.find((m) => m.id === id);
-  if (!mark || beforeId === id) return board;
-  const ordered = orderedFeedback(board);
-  const column = ordered.filter((m) => statusOf(m) === status).map((m) => m.id);
-  const next = column.filter((key) => key !== id);
-  const index = beforeId === null ? -1 : next.indexOf(beforeId);
-  next.splice(index < 0 ? next.length : index, 0, id);
-  if (statusOf(mark) === status && column.every((key, i) => key === next[i])) return board;
-  const rest = ordered.filter((m) => statusOf(m) !== status && m.id !== id);
-  const resolution =
-    status === "done" && statusOf(mark) !== "done"
-      ? { body: mark.resolution?.body ?? "", at: new Date().toISOString() }
-      : mark.resolution;
-  return {
-    ...board,
-    kanbanOrder: [...rest.map((m) => m.id), ...next],
-    marks: board.marks.map((m) => (m.id === id ? { ...m, status, resolution } : m)),
-  };
-}
 export const colors = ["#7652df", "#e88b27", "#168c83", "#d64e76"];
 export const names: Record<Tool, string> = {
   select: "選択",

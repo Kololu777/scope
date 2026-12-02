@@ -1,5 +1,5 @@
 import { useViewState } from "../common/WorkspaceView";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -13,290 +13,249 @@ import {
   Check,
   Stethoscope,
 } from "lucide-react";
-import { localWindow, readView } from "../../lib/frame-api";
+import { localWindow } from "../../lib/frame-api";
+import { pageView } from "../../lib/inspect";
+import { diagnosticKey, emptyView, nextMarkNumber, validUrl } from "../../lib/model";
 import {
-  createDoubleRightClickHandler,
-  toggleKeyPressed,
-  listenForViewChanges,
-  pageView,
-} from "../../lib/inspect";
-import { diagnosticKey, validUrl } from "../../lib/model";
+  diagnosticBelongsToSurface,
+  markBelongsToSurface,
+  type CanvasSurface,
+} from "../../lib/surface";
+import { usePopupMenuPosition, usePreviewBridge } from "../../hooks/usePreviewBridge";
+import { useBoardStore } from "../../store/boardStore";
+import { selectedDiagnosticKeysFor } from "../../store/diagnosticsSlice";
 import { Overlay } from "./Overlay";
-import type { ComponentProps } from "react";
-import type { DiagnosticItem, InspectCapability, PageView, Size, Variant } from "../../lib/model";
 
-type Props = Omit<ComponentProps<typeof Overlay>, "variant" | "size"> & {
-  surfaceKey?: string;
-  variant: Variant;
-  size: Size;
-  letter: string;
-  selectedCard: boolean;
-  focus: boolean;
-  preferred: boolean;
-  annotate: boolean;
-  toggleKey: string;
-  diagnostics?: DiagnosticItem[];
-  diagnosticsMode?: boolean;
-  selectedDiagnosticKeys?: Set<string>;
-  hoveredDiagnosticKey?: string | null;
-  snapshotting?: boolean;
-  onSnapshot?: () => void;
-  onRevertLive?: () => void;
-  onRunDiagnostics?: () => void;
-  onOpenDiagnostics?: () => void;
-  onAnnotateDiagnostic?: (d: DiagnosticItem) => void;
-  onToggleDiagnosticSelect?: (d: DiagnosticItem) => void;
-  onHoverDiagnostic?: (key: string | null) => void;
-  onToggle: () => void;
-  onActivate: () => void;
-  onFocus: () => void;
-  onReady?: (frame: HTMLIFrameElement) => void;
-  onEdit: () => void;
-  onPrefer: () => void;
-  onView: (v: PageView) => void;
-  onFrame: (el: HTMLIFrameElement | null) => void;
-  onInspectCapability?: (cap: InspectCapability) => void;
+type Props = {
+  surface: CanvasSurface;
+  index: number;
+  parked: boolean;
 };
-export function Preview(p: Props) {
-  const holder = useRef<HTMLDivElement>(null),
-    frame = useRef<HTMLIFrameElement | null>(null);
-  const [width, setWidth] = useState(0),
-    [epoch, reloaded] = useState(0),
-    [menu, setMenu] = useViewState("preview.menu." + (p.surfaceKey ?? p.variant.id), false);
+
+export function Preview({ surface, index, parked }: Props) {
+  const board = useBoardStore((s) => s.board);
+  const config = useBoardStore((s) => s.config);
+  const currentId = useBoardStore((s) => s.current.id);
+  const visibleMarks = useBoardStore((s) => s.visibleMarks);
+  const selectedSurfaceKey = useBoardStore((s) => s.selectedSurfaceKey);
+  const normalizedView = useBoardStore((s) => s.normalizedView);
+  const isResponsiveCanvas = useBoardStore((s) => s.isResponsiveCanvas);
+  const activeResponsiveDevices = useBoardStore((s) => s.activeResponsiveDevices);
+  const boardAnnotate = useBoardStore((s) => s.annotate);
+  const boardTool = useBoardStore((s) => s.tool);
+  const color = useBoardStore((s) => s.color);
+  const tab = useBoardStore((s) => s.tab);
+  const inspector = useBoardStore((s) => s.inspector);
+  const markId = useBoardStore((s) => s.markId);
+  const modal = useBoardStore((s) => s.modal);
+  const viewsBySurface = useBoardStore((s) => s.viewsBySurface);
+  const inspectMode = useBoardStore((s) => s.inspectMode);
+  const inspectCapBySurface = useBoardStore((s) => s.inspectCapBySurface);
+  const measure = useBoardStore((s) => s.measure);
+  const diagnosticsByVariant = useBoardStore((s) => s.diagnosticsByVariant);
+  const selectedDiagByVariant = useBoardStore((s) => s.selectedDiagByVariant);
+  const hoveredDiagKey = useBoardStore((s) => s.hoveredDiagKey);
+  const snapshottingId = useBoardStore((s) => s.snapshottingId);
+
+  const updateSurfaceInspectCap = useBoardStore((s) => s.updateSurfaceInspectCap);
+  const snapshotVariant = useBoardStore((s) => s.snapshotVariant);
+  const revertVariantToLive = useBoardStore((s) => s.revertVariantToLive);
+  const runDiagnostics = useBoardStore((s) => s.runDiagnostics);
+  const openDiagnosticsTab = useBoardStore((s) => s.openDiagnosticsTab);
+  const annotateDiagnostic = useBoardStore((s) => s.annotateDiagnostic);
+  const toggleDiagnosticSelect = useBoardStore((s) => s.toggleDiagnosticSelect);
+  const setHoveredDiagKey = useBoardStore((s) => s.setHoveredDiagKey);
+  const toggleAnnotate = useBoardStore((s) => s.toggleAnnotate);
+  const setMarkId = useBoardStore((s) => s.setMarkId);
+  const disarm = useBoardStore((s) => s.disarm);
+  const inspect = useBoardStore((s) => s.inspect);
+  const createMark = useBoardStore((s) => s.createMark);
+  const connectMark = useBoardStore((s) => s.connectMark);
+  const setPendingConnect = useBoardStore((s) => s.setPendingConnect);
+  const setEditingInteracting = useBoardStore((s) => s.setEditingInteracting);
+  const openMarkModal = useBoardStore((s) => s.openMarkModal);
+  const updateGeometry = useBoardStore((s) => s.updateGeometry);
+  const activate = useBoardStore((s) => s.activate);
+  const setActiveDevice = useBoardStore((s) => s.setActiveDevice);
+  const setViewport = useBoardStore((s) => s.setViewport);
+  const showView = useBoardStore((s) => s.showView);
+  const setModal = useBoardStore((s) => s.setModal);
+  const prefer = useBoardStore((s) => s.prefer);
+  const viewChange = useBoardStore((s) => s.viewChange);
+  const handleFrameReady = useBoardStore((s) => s.handleFrameReady);
+  const registerFrame = useBoardStore((s) => s.registerFrame);
+
+  const variant = surface.variant;
+  const displayName = surface.name;
+  const snapshot = surface.snapshot;
+  const size = surface.viewport;
+  const badge = surface.badge;
+
+  const focus = normalizedView === "single";
+  const selectedCard = !parked && selectedSurfaceKey === surface.surfaceKey;
+  const preferred = board.preferred === surface.variantId;
+  const anchoredMark = modal?.type === "mark" ? modal.mark : null;
+  const adding = modal?.type === "mark" ? (modal.adding ?? null) : null;
+  const ownsAnchored =
+    !parked &&
+    Boolean(
+      anchoredMark &&
+      markBelongsToSurface(anchoredMark, surface, activeResponsiveDevices, config.viewport),
+    );
+  const annotate = !parked && (boardAnnotate || ownsAnchored);
+  const tool = adding ? (ownsAnchored ? adding : "select") : boardTool;
+  const view = viewsBySurface[surface.surfaceKey] ?? emptyView;
+  const selected = anchoredMark
+    ? anchoredMark.kind === "rectangle" || anchoredMark.kind === "ellipse"
+      ? anchoredMark.id
+      : null
+    : markId;
+  const editingMarkId = ownsAnchored && anchoredMark ? anchoredMark.id : null;
+  const inspectActive =
+    !parked &&
+    inspectMode &&
+    !anchoredMark &&
+    inspectCapBySurface[surface.surfaceKey]?.state === "ready";
+  const matchesMeasure =
+    !parked &&
+    measure?.id === surface.variantId &&
+    (measure.deviceId ?? undefined) === surface.deviceId;
+  const measurement = matchesMeasure ? measure.value : null;
+  const measurementView = matchesMeasure ? measure.view : undefined;
+  const diagnostics = parked
+    ? undefined
+    : diagnosticsByVariant[surface.variantId]?.filter((d) =>
+        diagnosticBelongsToSurface(d, surface),
+      );
+  const diagnosticsMode =
+    !parked &&
+    tab === "diagnostics" &&
+    inspector &&
+    !anchoredMark &&
+    !inspectMode &&
+    (isResponsiveCanvas || surface.variantId === currentId);
+  const selectedDiagnosticKeys = useMemo(
+    () => selectedDiagnosticKeysFor(diagnosticsByVariant, selectedDiagByVariant, surface.variantId),
+    [diagnosticsByVariant, selectedDiagByVariant, surface.variantId],
+  );
+  const hoveredDiagnosticKey =
+    isResponsiveCanvas || surface.variantId === currentId ? hoveredDiagKey : null;
+  const snapshotting = snapshottingId === surface.surfaceKey;
+  const marks = parked
+    ? []
+    : visibleMarks
+        .filter(
+          (m) =>
+            markBelongsToSurface(m, surface, activeResponsiveDevices, config.viewport) &&
+            m.id !== anchoredMark?.id,
+        )
+        .concat(ownsAnchored && anchoredMark ? [anchoredMark] : []);
+
+  const onActivate = () => {
+    if (surface.deviceId) setActiveDevice(surface.deviceId);
+    else activate(surface.variantId);
+  };
+  const onFocus = () => {
+    if (surface.deviceId) {
+      setViewport(surface.viewport.width, surface.viewport.height);
+      showView("single");
+    } else {
+      activate(surface.variantId);
+      showView(focus ? "canvas" : "single");
+    }
+  };
+  const onHoverDiagnostic = (key: string | null) => {
+    if (isResponsiveCanvas || surface.variantId === currentId) {
+      setHoveredDiagKey(key);
+    }
+  };
+
+  const holder = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement | null>(null);
+  const [width, setWidth] = useState(0);
+  const [epoch, reloaded] = useState(0);
+  const [menu, setMenu] = useViewState("preview.menu." + surface.surfaceKey, false);
+
   useEffect(() => {
     reloaded(0);
-  }, [p.variant.url]);
-  const menuRef = useRef<HTMLDivElement>(null),
-    popupRef = useRef<HTMLDivElement>(null),
-    probeEpochRef = useRef(0),
-    loadedUrlRef = useRef<string | null>(null),
-    [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null),
-    latest = useRef(p);
-  latest.current = p;
+  }, [variant.url]);
+
+  const menuRef = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const loadedUrlRef = useRef<string | null>(null);
+
   useEffect(() => {
     const el = holder.current!;
     const resize = new ResizeObserver(() => setWidth(el.clientWidth));
     resize.observe(el);
     return () => resize.disconnect();
   }, []);
-  const snapshot = p.variant.snapshot;
-  useEffect(() => {
-    const myEpoch = ++probeEpochRef.current;
-    const reportCap = (cap: InspectCapability) => {
-      if (probeEpochRef.current === myEpoch) latest.current.onInspectCapability?.(cap);
-    };
-    if (snapshot) {
-      loadedUrlRef.current = null;
-      latest.current.onFrame(null);
-      latest.current.onView({
-        href: snapshot.url || new URL(p.variant.url, location.href).href,
-        scroll: snapshot.scroll ?? { x: 0, y: 0 },
-      });
-      reportCap(
-        snapshot.domMapUrl
-          ? { state: "ready", source: "snapshot" }
-          : { state: "unavailable", source: null },
-      );
-      return;
-    }
-    const el = frame.current;
-    if (!el) return;
-    latest.current.onFrame(el);
-    const scope = new AbortController(),
-      options = { signal: scope.signal };
-    const loadedCurrent = loadedUrlRef.current === p.variant.url && epoch > 0;
-    const win = loadedCurrent ? localWindow(el) : null;
-    if (!loadedCurrent) {
-      reportCap({ state: "loading", source: null });
-    } else if (win) {
-      reportCap({ state: "ready", source: "same-origin" });
-    } else {
-      reportCap({ state: "checking", source: null });
-    }
-    const update = () =>
-      void readView(el)
-        .then((v) => {
-          if (!scope.signal.aborted) latest.current.onView(v);
-        })
-        .catch(() => {});
-    const origin = new URL(el.src, location.href).origin;
-    const activate = () => latest.current.onActivate();
-    const toggle = () => {
-      if (!document.querySelector("dialog[open]")) {
-        window.focus();
-        el.blur();
-        latest.current.onToggle();
-      }
-    };
-    const shortcut = (event: KeyboardEvent) => {
-      if (toggleKeyPressed(event, latest.current.toggleKey)) {
-        event.preventDefault();
-        toggle();
-      }
-    };
-    const msg = (e: MessageEvent) => {
-      if (e.source !== el.contentWindow || e.origin !== origin) return;
-      if (
-        e.data?.channel === "scope:view" &&
-        typeof e.data.view?.href === "string" &&
-        Number.isFinite(e.data.view?.scroll?.x) &&
-        Number.isFinite(e.data.view?.scroll?.y)
-      ) {
-        latest.current.onView(e.data.view);
-        reportCap({ state: "ready", source: "bridge" });
-      }
-      if (e.data?.channel === "scope:toggle") toggle();
-      if (e.data?.channel === "scope:active") activate();
-    };
-    win?.addEventListener("pointerdown", activate, { ...options, capture: true });
-    // An embedded Scope board owns its own keyboard shortcuts when it has focus;
-    // an embedded workspace gallery has no annotation mode so `m` delegates to the outer Scope.
-    const docEl = win?.document?.documentElement;
-    if (
-      win &&
-      (!docEl?.hasAttribute("data-scope-app") || docEl.dataset.workspaceId === "workspaces")
-    ) {
-      win.addEventListener("keydown", shortcut, options);
-    }
-    // Bubble-phase double right-click lets users return to annotation mode from any same-origin preview
-    // (including /?workspaces inside /?review=scope), while yielding if an inner Scope board handles it first.
-    if (win) {
-      win.addEventListener("contextmenu", createDoubleRightClickHandler(win, toggle), options);
-    }
-    if (!win && loadedCurrent) {
-      el.contentWindow?.postMessage(
-        { channel: "scope:bind-toggle", key: latest.current.toggleKey },
-        origin,
-      );
-      void readView(el)
-        .then((v) => {
-          if (scope.signal.aborted) return;
-          latest.current.onView(v);
-          reportCap({ state: "ready", source: "bridge" });
-        })
-        .catch(() => {
-          if (scope.signal.aborted) return;
-          reportCap({ state: "unavailable", source: null });
-        });
-    }
-    if (win) listenForViewChanges(win, update, scope.signal);
-    window.addEventListener("message", msg, options);
-    return () => {
-      scope.abort();
-      latest.current.onFrame(null);
-    };
-  }, [epoch, p.variant.url, snapshot]);
-  useEffect(() => {
-    if (!epoch) return;
-    const timer = requestAnimationFrame(() => {
-      if (frame.current) latest.current.onReady?.(frame.current);
-    });
-    return () => cancelAnimationFrame(timer);
-  }, [epoch]);
-  useEffect(() => {
-    const el = frame.current;
-    let current = true;
-    if (el && epoch)
-      void readView(el)
-        .then((v) => {
-          if (current) latest.current.onView(v);
-        })
-        .catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [p.annotate, epoch]);
-  useLayoutEffect(() => {
-    if (!menu) {
-      setMenuPos(null);
-      return;
-    }
-    const updatePos = () => {
-      const trigger = menuRef.current?.getBoundingClientRect();
-      if (!trigger) return;
-      const menuEl = popupRef.current;
-      const menuW = menuEl?.offsetWidth || 210;
-      const menuH = menuEl?.offsetHeight || 200;
-      const pad = 8;
-      let left = trigger.right - menuW;
-      left = Math.max(pad, Math.min(window.innerWidth - menuW - pad, left));
-      let top = trigger.bottom + 4;
-      if (top + menuH > window.innerHeight - pad && trigger.top - menuH - 4 >= pad) {
-        top = trigger.top - menuH - 4;
-      }
-      top = Math.max(pad, Math.min(window.innerHeight - menuH - pad, top));
-      setMenuPos({ top, left });
-    };
-    updatePos();
-    const raf = requestAnimationFrame(updatePos);
-    window.addEventListener("resize", updatePos);
-    window.addEventListener("scroll", updatePos, true);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", updatePos);
-      window.removeEventListener("scroll", updatePos, true);
-    };
-  }, [menu]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!menuRef.current?.contains(target) && !popupRef.current?.contains(target)) setMenu(false);
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(false);
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", key);
-    };
-  }, [menu]);
-  const configured = new URL(p.variant.url, location.href);
+
+  usePreviewBridge({
+    frameRef: frame,
+    loadedUrlRef,
+    url: variant.url,
+    snapshot,
+    epoch,
+    annotate,
+    toggleKey: config.shortcuts.toggle,
+    onFrame: (el) => registerFrame(surface, el),
+    onView: (nextView) => viewChange(surface, nextView),
+    onActivate,
+    onToggle: toggleAnnotate,
+    onReady: surface.deviceId
+      ? undefined
+      : (el) => handleFrameReady(surface.variantId, surface.variant.url, index, el),
+    onInspectCapability: (cap) => updateSurfaceInspectCap(surface.surfaceKey, cap),
+  });
+
+  const closeMenu = useCallback(() => setMenu(false), [setMenu]);
+  const menuPos = usePopupMenuPosition(menu, menuRef, popupRef, closeMenu);
+  const configured = new URL(variant.url, location.href);
   const address =
-    p.view.href && validUrl(p.view.href) ? new URL(p.view.href, configured).href : configured.href;
+    view.href && validUrl(view.href) ? new URL(view.href, configured).href : configured.href;
+
   return (
     <article
       data-scope-component="Preview"
       data-scope-source="src/components/board/Preview.tsx"
-      className={"candidate " + (p.selectedCard ? "is-selected" : "")}
-      aria-label={"候補 " + p.letter + " " + p.variant.name}
-      onPointerDownCapture={p.onActivate}
+      className={"candidate " + (selectedCard ? "is-selected" : "")}
+      aria-label={"候補 " + badge + " " + displayName}
+      onPointerDownCapture={onActivate}
     >
       <div className="candidate-head">
         <div className="candidate-identity">
-          <button className="candidate-title" onClick={p.onActivate}>
-            <span className={"letter " + (p.selectedCard ? "chosen" : "")}>{p.letter}</span>
-            <span className="candidate-name">{p.variant.name}</span>
+          <button className="candidate-title" onClick={onActivate}>
+            <span className={"letter " + (selectedCard ? "chosen" : "")}>{badge}</span>
+            <span className="candidate-name">{displayName}</span>
             {snapshot && (
               <span className="snapshot-badge" title="静止画＋DOM マップ解析モード">
                 静止画
               </span>
             )}
-            {p.diagnostics?.length || snapshot?.errorCount ? (
+            {diagnostics?.length || snapshot?.errorCount ? (
               <span
                 role="button"
                 tabIndex={0}
                 className="diag-count-badge"
-                title={`自動診断 ${p.diagnostics?.length || snapshot?.errorCount} 件（クリックで診断タブを開く）`}
+                title={`自動診断 ${diagnostics?.length || snapshot?.errorCount} 件（クリックで診断タブを開く）`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  p.onOpenDiagnostics?.();
+                  openDiagnosticsTab(surface);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     e.stopPropagation();
-                    p.onOpenDiagnostics?.();
+                    openDiagnosticsTab(surface);
                   }
                 }}
               >
                 <AlertTriangle size={11} />
-                {p.diagnostics?.length || snapshot?.errorCount}
+                {diagnostics?.length || snapshot?.errorCount}
               </span>
             ) : null}
-            {p.preferred && <Trophy size={14} className="preferred-icon" />}
+            {preferred && <Trophy size={14} className="preferred-icon" />}
           </button>
           <a
             className="candidate-url"
@@ -312,17 +271,17 @@ export function Preview(p: Props) {
         <div className="card-actions">
           <button
             className="icon tiny expand"
-            onClick={p.onFocus}
-            title={p.focus ? "比較に戻る" : "単体で表示"}
-            aria-label={p.focus ? "比較に戻る" : "単体で表示"}
+            onClick={onFocus}
+            title={focus ? "比較に戻る" : "単体で表示"}
+            aria-label={focus ? "比較に戻る" : "単体で表示"}
           >
-            {p.focus ? <Minimize2 /> : <Maximize2 />}
+            {focus ? <Minimize2 /> : <Maximize2 />}
           </button>
           <div className="menu-wrap" ref={menuRef}>
             <button
               className="icon tiny"
               title="候補メニュー"
-              aria-label={"候補 " + p.letter + " のメニュー"}
+              aria-label={"候補 " + badge + " のメニュー"}
               aria-expanded={menu}
               onClick={() => setMenu(!menu)}
             >
@@ -341,33 +300,31 @@ export function Preview(p: Props) {
                 >
                   <button
                     onClick={() => {
-                      p.onEdit();
+                      setModal({ type: "variant", variant });
                       setMenu(false);
                     }}
                   >
                     <Pencil />
                     候補を編集
                   </button>
-                  {p.onSnapshot && (
-                    <button
-                      disabled={p.snapshotting}
-                      onClick={() => {
-                        p.onSnapshot?.();
-                        setMenu(false);
-                      }}
-                    >
-                      <Camera />
-                      {p.snapshotting
-                        ? "撮影中…"
-                        : snapshot
-                          ? "最新を再撮影"
-                          : "静止画＋DOM 解析に切替"}
-                    </button>
-                  )}
-                  {snapshot && p.onRevertLive && (
+                  <button
+                    disabled={snapshotting}
+                    onClick={() => {
+                      void snapshotVariant(surface);
+                      setMenu(false);
+                    }}
+                  >
+                    <Camera />
+                    {snapshotting
+                      ? "撮影中…"
+                      : snapshot
+                        ? "最新を再撮影"
+                        : "静止画＋DOM 解析に切替"}
+                  </button>
+                  {snapshot && (
                     <button
                       onClick={() => {
-                        p.onRevertLive?.();
+                        revertVariantToLive(surface);
                         setMenu(false);
                       }}
                     >
@@ -375,25 +332,23 @@ export function Preview(p: Props) {
                       ライブ表示に戻す
                     </button>
                   )}
-                  {p.onRunDiagnostics && (
-                    <button
-                      onClick={() => {
-                        p.onRunDiagnostics?.();
-                        setMenu(false);
-                      }}
-                    >
-                      <Stethoscope />
-                      この画面を診断
-                    </button>
-                  )}
                   <button
                     onClick={() => {
-                      p.onPrefer();
+                      void runDiagnostics(surface);
                       setMenu(false);
                     }}
                   >
-                    {p.preferred ? <Check /> : <Trophy />}
-                    {p.preferred ? "採用候補を解除" : "採用候補にする"}
+                    <Stethoscope />
+                    この画面を診断
+                  </button>
+                  <button
+                    onClick={() => {
+                      prefer(surface.variantId);
+                      setMenu(false);
+                    }}
+                  >
+                    {preferred ? <Check /> : <Trophy />}
+                    {preferred ? "採用候補を解除" : "採用候補にする"}
                   </button>
                 </div>,
                 document.body,
@@ -407,72 +362,91 @@ export function Preview(p: Props) {
         style={{
           aspectRatio: snapshot
             ? snapshot.width + "/" + snapshot.height
-            : p.size.width + "/" + p.size.height,
+            : size.width + "/" + size.height,
         }}
       >
         {snapshot ? (
           <img
             className="snapshot-surface"
             src={snapshot.imageUrl}
-            alt={p.letter + " · " + p.variant.name + " スナップショット"}
+            alt={badge + " · " + displayName + " スナップショット"}
             draggable={false}
           />
         ) : (
           <iframe
             ref={frame}
-            src={p.variant.url}
-            title={p.letter + " · " + p.variant.name + " プレビュー"}
-            tabIndex={p.annotate ? -1 : 0}
-            inert={p.annotate}
+            src={variant.url}
+            title={badge + " · " + displayName + " プレビュー"}
+            tabIndex={annotate ? -1 : 0}
+            inert={annotate}
             style={{
-              width: p.size.width,
-              height: p.size.height,
-              transform: "scale(" + width / p.size.width + ")",
+              width: size.width,
+              height: size.height,
+              transform: "scale(" + width / size.width + ")",
               visibility: width ? "visible" : "hidden",
             }}
             onLoad={(e) => {
-              loadedUrlRef.current = p.variant.url;
+              loadedUrlRef.current = variant.url;
               const win = localWindow(e.currentTarget);
               if (win) {
-                p.onView(pageView(win));
+                viewChange(surface, pageView(win));
               } else if (epoch === 0) {
-                p.onView({ href: e.currentTarget.src, scroll: { x: 0, y: 0 } });
+                viewChange(surface, { href: e.currentTarget.src, scroll: { x: 0, y: 0 } });
               } else {
                 // Subsequent cross-origin navigation cannot be read without a bridge message;
                 // mark as unconfirmed so old-page pins hide and new marks are not attributed to the old URL.
-                p.onView({ href: "about:unconfirmed", scroll: { x: 0, y: 0 } });
+                viewChange(surface, { href: "about:unconfirmed", scroll: { x: 0, y: 0 } });
               }
               reloaded((n) => n + 1);
             }}
           />
         )}
-        {p.annotate && (
+        {annotate && (
           <Overlay
-            key={p.tool + ":" + p.inspect + ":" + epoch}
-            {...p}
-            size={snapshot ? { width: snapshot.width, height: snapshot.height } : p.size}
-            variant={p.variant.id}
+            key={tool + ":" + inspectActive + ":" + epoch}
+            nextNumber={nextMarkNumber(board.marks)}
+            marks={marks}
+            view={view}
+            size={snapshot ? { width: snapshot.width, height: snapshot.height } : size}
+            tool={tool}
+            color={color}
+            selected={selected}
+            editingMarkId={editingMarkId}
+            variant={variant.id}
+            inspect={inspectActive}
+            diagnosticsMode={diagnosticsMode}
             highlightedDiagnostic={
-              p.diagnosticsMode && p.hoveredDiagnosticKey
-                ? (p.diagnostics?.find((d) => diagnosticKey(d) === p.hoveredDiagnosticKey) ?? null)
+              diagnosticsMode && hoveredDiagnosticKey
+                ? (diagnostics?.find((d) => diagnosticKey(d) === hoveredDiagnosticKey) ?? null)
                 : null
             }
+            measurement={measurement}
+            measurementView={measurementView}
+            onSelect={setMarkId}
+            onDisarm={disarm}
+            onInspect={(p) => void inspect(surface, p)}
+            onCreate={(kind, a, b) => createMark(surface, kind, a, b)}
+            onConnect={(fromPart, tip, toPart, box, boxKind) =>
+              connectMark(surface, fromPart, tip, toPart, box, boxKind)
+            }
+            onPendingConnectChange={setPendingConnect}
+            onInteractingChange={setEditingInteracting}
+            onEditMark={(mark) => openMarkModal(mark, true)}
+            onGeometry={updateGeometry}
           />
         )}
-        {p.annotate &&
-          p.diagnosticsMode &&
-          p.diagnostics
+        {annotate &&
+          diagnosticsMode &&
+          diagnostics
             ?.filter((d) => d.rect && d.rect.width > 0 && d.rect.height > 0)
             .slice(0, 12)
             .map((d, idx) => {
-              const surfSize = snapshot
-                ? { width: snapshot.width, height: snapshot.height }
-                : p.size;
+              const surfSize = snapshot ? { width: snapshot.width, height: snapshot.height } : size;
               const key = diagnosticKey(d);
-              const checked = p.selectedDiagnosticKeys?.has(key) ?? false;
-              const hovered = p.hoveredDiagnosticKey === key;
-              const dx = d.view ? d.view.scroll.x - p.view.scroll.x : 0;
-              const dy = d.view ? d.view.scroll.y - p.view.scroll.y : 0;
+              const checked = selectedDiagnosticKeys.has(key);
+              const hovered = hoveredDiagnosticKey === key;
+              const dx = d.view ? d.view.scroll.x - view.scroll.x : 0;
+              const dy = d.view ? d.view.scroll.y - view.scroll.y : 0;
               const pinX = ((d.rect!.x + d.rect!.width + dx) / surfSize.width) * 100;
               const pinY = ((d.rect!.y + dy) / surfSize.height) * 100;
               return (
@@ -492,12 +466,15 @@ export function Preview(p: Props) {
                     top: Math.min(98, Math.max(2, pinY)) + "%",
                   }}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onMouseEnter={() => p.onHoverDiagnostic?.(key)}
-                  onMouseLeave={() => p.onHoverDiagnostic?.(null)}
+                  onMouseEnter={() => onHoverDiagnostic(key)}
+                  onMouseLeave={() => onHoverDiagnostic(null)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (p.onToggleDiagnosticSelect) p.onToggleDiagnosticSelect(d);
-                    else p.onAnnotateDiagnostic?.(d);
+                    toggleDiagnosticSelect(surface.variantId, d);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    annotateDiagnostic(surface.variantId, d);
                   }}
                 >
                   {checked ? <Check size={10} strokeWidth={3} /> : "!"}

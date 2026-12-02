@@ -1,18 +1,18 @@
 import { useViewState } from "../common/WorkspaceView";
-import { useEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Camera,
   ClipboardCopy,
-  Download,
-  Image as ImageIcon,
+  Clock,
   LoaderCircle,
-  Plug,
   Send,
   Sparkles,
   Stethoscope,
   Terminal,
+  Zap,
 } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { ExportAgentBar, ExportCopyActions } from "./ExportAgentBar";
 import {
   isOuterMark,
   letter,
@@ -22,23 +22,30 @@ import {
 } from "../../lib/model";
 import type { Board, Config, DiagnosticItem, PageView, WorkStatus } from "../../lib/model";
 import {
+  buildExportRecipes,
   deviceOverrideKey,
   makeDiagnosticsPrompt,
   makeImage,
   makePrompt,
   makeResponsiveImage,
   makeResponsivePrompt,
+  mergeExportDiagnostics,
   variantOverrideKey,
   type AgentCropAsset,
   type AgentImageAsset,
 } from "../../lib/export";
-import { matchesDevice, matchesOwnedDevice, type ResponsiveDevice } from "../../lib/responsive";
+import { matchesDevice, type ResponsiveDevice } from "../../lib/responsive";
 import {
+  AGENT_KIND_META,
   blobToBase64,
-  folderName,
+  isActiveJob,
+  resolveBindingForContext,
+  routingKeyForBindingClient,
   sendAgentExport,
   type ConnectedAgent,
-  type ExportSurfaceRecipe,
+  type DispatchJob,
+  type RegisteredBinding,
+  type UpsertBindingInput,
 } from "../../lib/agentBridge";
 import { pwCapture } from "../../lib/pwClient";
 import { captureFramesFromTab } from "../../lib/tabCapture";
@@ -211,11 +218,14 @@ export function ExportForm({
   responsiveFrames,
   boardKey = "",
   agents = [],
+  bindings = [],
+  jobs = [],
   boundAgent = null,
   snapshotDiagnostics = [],
   diagnosticsByVariant,
   diagnosticsOnly,
   onBindAgent,
+  onRegisterBinding,
   onOpenAgent,
   onSent,
   onClose,
@@ -229,11 +239,14 @@ export function ExportForm({
   responsiveFrames?: Map<string, HTMLIFrameElement>;
   boardKey?: string;
   agents?: ConnectedAgent[];
+  bindings?: RegisteredBinding[];
+  jobs?: DispatchJob[];
   boundAgent?: ConnectedAgent | null;
   snapshotDiagnostics?: DiagnosticItem[];
   diagnosticsByVariant?: Record<string, DiagnosticItem[]>;
   diagnosticsOnly?: { variantId: string; items: DiagnosticItem[] };
   onBindAgent?: (agentId: string | null) => Promise<void>;
+  onRegisterBinding?: (input: UpsertBindingInput) => Promise<RegisteredBinding>;
   onOpenAgent?: () => void;
   onSent: (
     ids: string[],
@@ -333,31 +346,10 @@ export function ExportForm({
     board.variants,
     activeVariant,
   ]);
-  const allDiagnostics = useMemo(() => {
-    const byKey = new Map<string, DiagnosticItem>();
-    const out: DiagnosticItem[] = [];
-    for (const d of [...scopedSnapshotDiagnostics, ...pwDiagnostics]) {
-      const k = `${d.kind}\0${d.message}\0${d.selector ?? ""}`;
-      const existing = byKey.get(k);
-      if (existing) {
-        if (d.severity === "error" && existing.severity !== "error") {
-          existing.severity = "error";
-        }
-        if (d.variantLabels?.length) {
-          const merged = new Set([...(existing.variantLabels ?? []), ...d.variantLabels]);
-          existing.variantLabels = [...merged];
-        }
-        continue;
-      }
-      const copy: DiagnosticItem = {
-        ...d,
-        ...(d.variantLabels?.length ? { variantLabels: [...d.variantLabels] } : {}),
-      };
-      byKey.set(k, copy);
-      out.push(copy);
-    }
-    return out;
-  }, [scopedSnapshotDiagnostics, pwDiagnostics]);
+  const allDiagnostics = useMemo(
+    () => mergeExportDiagnostics(scopedSnapshotDiagnostics, pwDiagnostics),
+    [scopedSnapshotDiagnostics, pwDiagnostics],
+  );
   useEffect(() => {
     pwCaptureTokenRef.current += 1;
     dispatch({ type: "SET_PW_DIAGNOSTICS", diagnostics: [] });
@@ -623,57 +615,61 @@ export function ExportForm({
       });
     }
   }
+  const [manualBindingId, setManualBindingId] = useState<string | null>(null);
+  const [lastJobId, setLastJobId] = useState<string | null>(null);
+  const targetPageUrls = useMemo(() => {
+    const urls: string[] = [];
+    const list = variants.length ? variants : activeVariant ? [activeVariant] : [];
+    for (const v of list) {
+      const href = views[v.id]?.href || v.url;
+      if (href && !urls.includes(href)) urls.push(href);
+    }
+    return urls;
+  }, [variants, activeVariant, views]);
+  const primaryPageUrl = targetPageUrls[0] || activeVariant?.url || "";
+  const primaryPageName = activeVariant?.name || config.project;
+  const resolvedBinding = useMemo(
+    () => resolveBindingForContext(bindings, boardKey, targetPageUrls),
+    [bindings, boardKey, targetPageUrls],
+  );
+  const selectedBinding = useMemo(() => {
+    if (manualBindingId) {
+      const manual = bindings.find((b) => b.id === manualBindingId);
+      if (manual) return manual;
+    }
+    return resolvedBinding.binding;
+  }, [manualBindingId, bindings, resolvedBinding.binding]);
+  const selectedMatchKind: "page" | "board" | "manual" | null = manualBindingId
+    ? selectedBinding
+      ? "manual"
+      : null
+    : resolvedBinding.matchKind;
+  const activeJobsForBinding = useMemo(() => {
+    if (!selectedBinding) return [];
+    const rk = routingKeyForBindingClient(selectedBinding);
+    return jobs.filter((j) => j.routingKey === rk && isActiveJob(j));
+  }, [selectedBinding, jobs]);
+  const latestJob = useMemo(() => {
+    if (!lastJobId) return null;
+    return jobs.find((j) => j.id === lastJobId) ?? null;
+  }, [lastJobId, jobs]);
+
   async function sendViaMcp(dispatchToAgent: boolean) {
     if (busy) return;
     dispatch({ type: "ACTIVITY_START", activity: "sendingAgent" });
     try {
       const imageBase64 = blob ? await blobToBase64(blob) : undefined;
-      const cropRectsFor = (surfaceId: string) => {
-        const entries = crops
-          .filter((c) => c.surfaceId === surfaceId && c.cropRect)
-          .map((c) => [c.markId, c.cropRect!] as const);
-        return entries.length ? Object.fromEntries(entries) : undefined;
-      };
-      const recipes: ExportSurfaceRecipe[] =
-        activeScope === "responsive" && activeVariant
-          ? devices.map((d) => ({
-              surfaceId: d.id,
-              variantId: activeVariant.id,
-              deviceId: d.id,
-              markIds: includedMarks
-                .filter((m) => matchesOwnedDevice(m, d, devices, config.viewport))
-                .map((m) => m.id),
-              label: d.label,
-              url: views[d.id]?.href || new URL(activeVariant.url, location.href).href,
-              viewport: d.size,
-              scroll: views[d.id]?.scroll ?? { x: 0, y: 0 },
-              colorScheme: activeVariant.colorScheme,
-              cropRects: cropRectsFor(d.id),
-            }))
-          : variants.map((v) => {
-              const hasOverride = Boolean(tabOverrides?.has(variantOverrideKey(v.id)));
-              const useSnapshot = Boolean(v.snapshot && !hasOverride);
-              const snapshotSteps =
-                useSnapshot && v.snapshot?.steps?.length ? v.snapshot.steps : undefined;
-              const targetUrl = snapshotSteps
-                ? new URL(v.snapshot!.startUrl || v.url, location.href).href
-                : views[v.id]?.href || new URL(v.url, location.href).href;
-              return {
-                surfaceId: v.id,
-                variantId: v.id,
-                markIds: includedMarks.filter((m) => m.variant === v.id).map((m) => m.id),
-                label: v.name,
-                url: targetUrl,
-                viewport:
-                  useSnapshot && v.snapshot
-                    ? { width: v.snapshot.width, height: v.snapshot.height }
-                    : config.viewport,
-                scroll: views[v.id]?.scroll ?? { x: 0, y: 0 },
-                colorScheme: v.colorScheme ?? (useSnapshot ? v.snapshot?.colorScheme : undefined),
-                steps: snapshotSteps,
-                cropRects: cropRectsFor(v.id),
-              };
-            });
+      const recipes = buildExportRecipes({
+        activeScope,
+        activeVariant,
+        devices,
+        variants,
+        includedMarks,
+        views,
+        crops,
+        configViewport: config.viewport,
+        tabOverrides,
+      });
       const result = await sendAgentExport({
         boardKey,
         workspaceUrl: location.href,
@@ -687,7 +683,11 @@ export function ExportForm({
         markDetails: includedMarks,
         recipes,
         diagnostics: activeDiagnostics,
-        agentId: dispatchToAgent ? boundAgent?.id : null,
+        bindingId: dispatchToAgent ? (selectedBinding?.id ?? null) : null,
+        agentId: dispatchToAgent && !selectedBinding ? boundAgent?.id : null,
+        idempotencyKey: dispatchToAgent ? crypto.randomUUID() : undefined,
+        pageUrls: targetPageUrls,
+        dispatch: dispatchToAgent,
       });
       onSent(
         includedIds,
@@ -696,12 +696,21 @@ export function ExportForm({
         includedSourceStatuses,
         result.exportSeq,
       );
-      if (dispatchToAgent && result.dispatched) {
-        const label = boundAgent?.label || boundAgent?.name || "Agent";
-        dispatch({
-          type: "SET_MSG",
-          msg: `${label} に送信しました（ID: ${result.id}）。TUI が自動で動き出します。`,
-        });
+      if (result.job?.id) {
+        setLastJobId(result.job.id);
+      }
+      if (dispatchToAgent && (result.dispatched || result.queued)) {
+        const label =
+          selectedBinding?.label ||
+          boundAgent?.label ||
+          boundAgent?.name ||
+          (selectedBinding ? AGENT_KIND_META[selectedBinding.agentKind].shortName : "Agent");
+        const detail = result.queued
+          ? `${label} のキューに追加しました（ID: ${result.id}）。`
+          : result.route === "headless-fallback"
+            ? `${label} をヘッドレス起動しました（ID: ${result.id}）。進捗と完了は自動で反映されます。`
+            : `${label} の TUI に送信しました（ID: ${result.id}）。自動で動き出します。`;
+        dispatch({ type: "SET_MSG", msg: detail });
       } else {
         try {
           await navigator.clipboard.writeText(result.instruction);
@@ -728,7 +737,28 @@ export function ExportForm({
   const canSend = !busy && preview.status !== "loading";
   const canTabCapture =
     activeScope === "responsive" ? Boolean(responsiveFrames?.size) : variants.length > 0;
-  const agentName = boundAgent ? boundAgent.label || boundAgent.name : "";
+  const hasSendTarget = Boolean(selectedBinding || boundAgent);
+  const agentName = selectedBinding
+    ? selectedBinding.label || AGENT_KIND_META[selectedBinding.agentKind].shortName
+    : boundAgent
+      ? boundAgent.label || boundAgent.name
+      : "";
+  const isTargetOnline = selectedBinding
+    ? selectedBinding.presence === "online"
+    : Boolean(boundAgent);
+  const isQueueOnly = Boolean(
+    selectedBinding && !isTargetOnline && selectedBinding.executionMode === "queue-only",
+  );
+  const isQueuedBehindActive = activeJobsForBinding.length > 0;
+  const sendButtonLabel = sending
+    ? "送信中…"
+    : isQueuedBehindActive
+      ? `${agentName} のキューに追加 (待機 ${activeJobsForBinding.length})`
+      : isTargetOnline
+        ? `${agentName} の TUI に送る`
+        : isQueueOnly
+          ? `${agentName} のキューに積む`
+          : `${agentName} で自動実行`;
   return (
     <Dialog title={isDiagOnly ? "診断プロンプト出力" : "プロンプト出力"} wide onClose={onClose}>
       <div className="export-body">
@@ -873,109 +903,57 @@ export function ExportForm({
           </span>
           <textarea readOnly rows={4} value={prompt} />
         </label>
-        <div className={"export-agent-bar" + (boundAgent ? " is-connected" : "")}>
-          {boundAgent ? (
-            <>
-              <span className="with-icon">
-                <i className={"agent-dot " + (boundAgent.busy ? "busy" : "online")} />
-                <strong>{agentName}</strong>
-                {boundAgent.cwd && <span className="agent-dir">{folderName(boundAgent.cwd)}</span>}
-                <span className="agent-state-text">{boundAgent.busy ? "対応中" : "待機中"}</span>
-              </span>
-              <div className="export-agent-links">
-                {agents.length > 1 && onBindAgent && (
-                  <select
-                    className="export-agent-select"
-                    aria-label="送信先 Agent"
-                    value={boundAgent.id}
-                    onChange={(e) => void onBindAgent(e.target.value || null)}
-                  >
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label || a.name}
-                        {a.cwd ? ` (${folderName(a.cwd)})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {onOpenAgent && (
-                  <button className="link" type="button" onClick={onOpenAgent}>
-                    接続設定
-                  </button>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <span className="with-icon agent-muted">
-                <Plug size={14} />
-                {agents.length ? `起動中の Agent (${agents.length})` : "TUI Agent 未接続"}
-              </span>
-              <div className="export-agent-links">
-                {agents.length > 0 && onBindAgent && (
-                  <select
-                    className="export-agent-select"
-                    aria-label="送信先 Agent を選択"
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) void onBindAgent(e.target.value);
-                    }}
-                  >
-                    <option value="">Agent を選んで接続…</option>
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label || a.name}
-                        {a.cwd ? ` (${folderName(a.cwd)})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {onOpenAgent && (
-                  <button className="link" type="button" onClick={onOpenAgent}>
-                    Agent を接続…
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        <ExportAgentBar
+          boardKey={boardKey}
+          project={config.project}
+          targetPageUrl={primaryPageUrl}
+          targetPageName={primaryPageName}
+          agents={agents}
+          bindings={bindings}
+          selectedBinding={selectedBinding}
+          matchKind={selectedMatchKind}
+          boundAgent={boundAgent}
+          queuedCount={activeJobsForBinding.length}
+          latestJob={latestJob}
+          onSelectBinding={setManualBindingId}
+          onBindAgent={onBindAgent}
+          onRegisterBinding={onRegisterBinding}
+          onOpenAgent={onOpenAgent}
+        />
         <div className="export-actions">
-          {boundAgent ? (
+          {hasSendTarget ? (
             <button
               className="btn primary"
               disabled={!canSend}
               onClick={() => void sendViaMcp(true)}
             >
-              <Send size={16} />
-              {sending ? "送信中…" : `${agentName} に送る`}
+              {isQueuedBehindActive || isQueueOnly ? (
+                <Clock size={16} />
+              ) : isTargetOnline ? (
+                <Send size={16} />
+              ) : (
+                <Zap size={16} />
+              )}
+              {sendButtonLabel}
             </button>
           ) : (
-            <>
-              {url && (
-                <a className="btn" href={url} download="scope-review.png">
-                  <Download size={16} />
-                  PNG を保存
-                </a>
-              )}
-              <button
-                className="btn"
-                disabled={preview.status === "loading"}
-                onClick={() => copy(false)}
-              >
-                <ClipboardCopy size={16} />
-                本文をコピー
-              </button>
-              <button className="btn primary" disabled={!blob} onClick={() => copy(true)}>
-                <ImageIcon size={16} />
-                画像と本文をコピー
-              </button>
-            </>
+            <ExportCopyActions
+              url={url}
+              blob={blob}
+              loading={preview.status === "loading"}
+              primary={true}
+              onCopy={(image) => void copy(image)}
+            />
           )}
         </div>
         <p className="help">
-          {boundAgent
-            ? "送信すると接続中の TUI が自動で動き出し、対応中・完了もカンバンに反映されます。"
-            : "TUI を起動すると自動で接続されます。手動で渡す場合はそのままコピーして貼り付けてください。"}
+          {hasSendTarget
+            ? isTargetOnline
+              ? "TUI が起動中のため即座にプッシュし、対応中・完了もカンバンに反映されます。"
+              : isQueueOnly
+                ? "TUI 未起動のためキューに保持し、TUI が接続されると自動で送信します。"
+                : "TUI 未起動のため対象リポジトリでヘッドレス自動起動し、完了までカンバンに反映します。"
+            : "「このページを登録」で担当 Agent を紐付けるとここから直接送信できます。手動で渡す場合はそのままコピーしてください。"}
         </p>
         <details
           className="export-manual"
@@ -983,28 +961,19 @@ export function ExportForm({
           onToggle={(e) => dispatch({ type: "SET_MANUAL_OPEN", open: e.currentTarget.open })}
         >
           <summary>
-            {boundAgent
+            {hasSendTarget
               ? "手動で渡す（コピー・PNG 保存・MCP ID）"
               : "その他の出力方法（MCP ID・手動出力済み）"}
           </summary>
           <div className="export-manual-actions">
-            {boundAgent && (
-              <>
-                <button className="btn" disabled={!blob} onClick={() => copy(true)}>
-                  <ImageIcon size={15} />
-                  画像と本文をコピー
-                </button>
-                <button className="btn" onClick={() => copy(false)}>
-                  <ClipboardCopy size={15} />
-                  本文をコピー
-                </button>
-                {url && (
-                  <a className="btn" href={url} download="scope-review.png">
-                    <Download size={15} />
-                    PNG を保存
-                  </a>
-                )}
-              </>
+            {hasSendTarget && (
+              <ExportCopyActions
+                url={url}
+                blob={blob}
+                loading={preview.status === "loading"}
+                primary={false}
+                onCopy={(image) => void copy(image)}
+              />
             )}
             <button
               className="btn"

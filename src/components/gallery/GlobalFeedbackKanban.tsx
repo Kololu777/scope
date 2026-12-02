@@ -12,6 +12,7 @@ import {
 } from "../../lib/model";
 import type { Workspace } from "../../lib/workspaces";
 import { postBoardOpHttp } from "../../lib/scopeSocket";
+import { appendPendingBoardOp, clearPendingBoardOp } from "../../lib/pendingOpsStorage";
 
 export type GlobalBoardEntry = {
   w: Workspace;
@@ -260,35 +261,6 @@ export function GlobalFeedbackKanban({
       )}
     </main>
   );
-}
-
-const PENDING_PREFIX = "scope.pending.v1.";
-
-function appendPendingBoardOp(
-  boardKey: string,
-  opId: string,
-  op: { type: "moveKanban"; id: string; status: WorkStatus; beforeId: null },
-) {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PENDING_PREFIX + boardKey) ?? "[]");
-    const list = Array.isArray(raw) ? raw : [];
-    list.push({ opId, op });
-    localStorage.setItem(PENDING_PREFIX + boardKey, JSON.stringify(list));
-  } catch {
-    /* Ignore storage quota errors. */
-  }
-}
-
-function clearPendingBoardOp(boardKey: string, opId: string) {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PENDING_PREFIX + boardKey) ?? "[]");
-    if (!Array.isArray(raw)) return;
-    const next = raw.filter((item) => item?.opId !== opId);
-    if (next.length) localStorage.setItem(PENDING_PREFIX + boardKey, JSON.stringify(next));
-    else localStorage.removeItem(PENDING_PREFIX + boardKey);
-  } catch {
-    /* Ignore storage errors. */
-  }
 }
 
 export function persistMovedBoardNote(

@@ -1,27 +1,39 @@
 import { useViewState } from "../common/WorkspaceView";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CSSProperties, PointerEvent, ReactNode } from "react";
+import type { CSSProperties, PointerEvent } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
-import type { Point, Size } from "../../lib/model";
+import { nextMarkNumber, type Point } from "../../lib/model";
 import { cardWidth, surfaceCanvasLayout, type Camera } from "../../lib/canvas-layout";
-import type { CanvasSurface } from "../../lib/surface";
+import { flowPositions, type FlowEdge } from "../../lib/routes";
+import { useBoardStore } from "../../store/boardStore";
+import type { BoardView } from "../../store/types";
 import { CanvasInk, type CanvasInkProps } from "./CanvasInk";
-import type { FlowEdge } from "../../lib/routes";
+import { Preview } from "./Preview";
 
-export type BoardView = "canvas" | "single";
+export type { BoardView };
 
-function edgeCurve(
-  a: Point,
-  b: Point,
-  cardWA: number,
-  cardWB: number,
-  cardHA: number,
-  cardHB: number,
-  bidirectional: boolean,
-  reverse: boolean,
-  fanOffset: number,
-) {
+function edgeCurve({
+  a,
+  b,
+  cardWA,
+  cardWB,
+  cardHA,
+  cardHB,
+  bidirectional,
+  reverse,
+  fanOffset,
+}: {
+  a: Point;
+  b: Point;
+  cardWA: number;
+  cardWB: number;
+  cardHA: number;
+  cardHB: number;
+  bidirectional: boolean;
+  reverse: boolean;
+  fanOffset: number;
+}) {
   const acx = a.x + cardWA / 2;
   const acy = a.y + cardHA / 2;
   const bcx = b.x + cardWB / 2;
@@ -108,29 +120,6 @@ type Gesture = {
   card?: { id: string; origin: Point };
 };
 
-type Props = {
-  view: BoardView;
-  layoutMode?: "grid" | "strip";
-  resetCameraKey?: string;
-  draggableCards?: boolean;
-  displayScale: number | null;
-  onScale: (n: number) => void;
-  navHost?: HTMLElement | null;
-  ink: CanvasInkProps;
-  size: Size;
-  surfaces: CanvasSurface[];
-  parkedSurfaces?: CanvasSurface[];
-  positions?: Record<string, Point>;
-  flowEdges?: FlowEdge[];
-  selectedSurfaceKey: string;
-  hand: boolean;
-  onToggleHand: () => void;
-  onPlace: (id: string, at: Point) => void;
-  onSelect: (surfaceKey: string) => void;
-  onBackground: () => void;
-  children: (surface: CanvasSurface, index: number, parked: boolean) => ReactNode;
-};
-
 const maxZoom = 4;
 
 function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
@@ -142,28 +131,88 @@ function zoomAt(camera: Camera, focus: Point, scale: number): Camera {
   };
 }
 
-export function BoardStage({
-  view,
-  layoutMode = "grid",
-  resetCameraKey,
-  draggableCards = true,
-  displayScale,
-  onScale,
-  navHost,
-  ink,
-  size,
-  surfaces,
-  parkedSurfaces,
-  positions,
-  flowEdges = [],
-  selectedSurfaceKey,
-  hand,
-  onToggleHand,
-  onPlace,
-  onSelect,
-  onBackground,
-  children,
-}: Props) {
+export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
+  const view = useBoardStore((s) => s.normalizedView);
+  const isResponsiveCanvas = useBoardStore((s) => s.isResponsiveCanvas);
+  const currentId = useBoardStore((s) => s.current.id);
+  const activeResponsiveIds = useBoardStore((s) => s.activeResponsiveIds);
+  const displayScale = useBoardStore((s) => s.displayScale);
+  const setActualScale = useBoardStore((s) => s.setActualScale);
+  const size = useBoardStore((s) => s.config.viewport);
+  const surfaces = useBoardStore((s) => s.surfaces);
+  const normalSurfaces = useBoardStore((s) => s.normalSurfaces);
+  const board = useBoardStore((s) => s.board);
+  const visibleMarks = useBoardStore((s) => s.visibleMarks);
+  const initialPositions = useBoardStore((s) => s.initialPositions);
+  const flowLayout = useBoardStore((s) => s.flowLayout);
+  const showFlowLines = useBoardStore((s) => s.showFlowLines);
+  const rawFlowEdges = useBoardStore((s) => s.flowEdges);
+  const selectedSurfaceKey = useBoardStore((s) => s.selectedSurfaceKey);
+  const hand = useBoardStore((s) => s.hand);
+  const annotate = useBoardStore((s) => s.annotate);
+  const tab = useBoardStore((s) => s.tab);
+  const tool = useBoardStore((s) => s.tool);
+  const color = useBoardStore((s) => s.color);
+  const markId = useBoardStore((s) => s.markId);
+  const modal = useBoardStore((s) => s.modal);
+
+  const toggleHand = useBoardStore((s) => s.toggleHand);
+  const selectSurface = useBoardStore((s) => s.selectSurface);
+  const clearSelectionAndTool = useBoardStore((s) => s.clearSelectionAndTool);
+  const placeCanvasCard = useBoardStore((s) => s.placeCanvasCard);
+  const createMark = useBoardStore((s) => s.createMark);
+  const connectMark = useBoardStore((s) => s.connectMark);
+  const setPendingConnect = useBoardStore((s) => s.setPendingConnect);
+  const setEditingInteracting = useBoardStore((s) => s.setEditingInteracting);
+  const chooseTool = useBoardStore((s) => s.chooseTool);
+  const setMarkId = useBoardStore((s) => s.setMarkId);
+  const updateGeometry = useBoardStore((s) => s.updateGeometry);
+  const editMark = useBoardStore((s) => s.editMark);
+
+  const layoutMode = isResponsiveCanvas ? "strip" : "grid";
+  const resetCameraKey = isResponsiveCanvas
+    ? currentId + ":" + activeResponsiveIds.join(",")
+    : undefined;
+  const draggableCards = !isResponsiveCanvas;
+  const parkedSurfaces = isResponsiveCanvas ? normalSurfaces : undefined;
+  const positions = isResponsiveCanvas
+    ? undefined
+    : (board.canvasPositions ??
+      initialPositions ??
+      (flowLayout ? flowPositions(board.variants, size) : undefined));
+  const flowEdges = !isResponsiveCanvas && showFlowLines ? rawFlowEdges : [];
+
+  const adding = modal?.type === "mark" ? (modal.adding ?? null) : null;
+  const editingCanvas =
+    modal?.type === "mark" && modal.mark.surface === "canvas" ? modal.mark : null;
+
+  const ink: CanvasInkProps = {
+    enabled: !isResponsiveCanvas && ((annotate && tab === "notes") || !!editingCanvas),
+    tool: adding ? (editingCanvas ? adding : "select") : tool,
+    color,
+    selected: editingCanvas
+      ? editingCanvas.kind === "rectangle" || editingCanvas.kind === "ellipse"
+        ? editingCanvas.id
+        : null
+      : markId,
+    marks: isResponsiveCanvas
+      ? []
+      : visibleMarks
+          .filter((m) => m.surface === "canvas" && m.id !== editingCanvas?.id)
+          .concat(editingCanvas ? [editingCanvas] : []),
+    editing: isResponsiveCanvas ? null : editingCanvas,
+    nextNumber: nextMarkNumber(board.marks),
+    onCreate: (kind, a, b) => createMark(null, kind, a, b, "canvas"),
+    onConnect: (fromPart, tip, toPart, box, boxKind) =>
+      connectMark(null, fromPart, tip, toPart, box, boxKind, "canvas"),
+    onPendingConnectChange: setPendingConnect,
+    onInteractingChange: setEditingInteracting,
+    onDisarm: () => (modal?.type === "mark" ? undefined : chooseTool("select")),
+    onSelect: setMarkId,
+    onGeometry: updateGeometry,
+    onEditMark: editMark,
+  };
+
   const free = view === "canvas",
     single = view === "single",
     isStrip = layoutMode === "strip";
@@ -176,13 +225,13 @@ export function BoardStage({
     const el = ref.current?.querySelector<HTMLElement>(".tile .preview-window");
     if (!el) return;
     const measure = () => {
-      if (el.clientWidth > 0) onScale(el.clientWidth / singleSize.width);
+      if (el.clientWidth > 0) setActualScale(el.clientWidth / singleSize.width);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [view, free, singleSize.width, selectedSurfaceKey, surfaces.length, onScale]);
+  }, [view, free, singleSize.width, selectedSurfaceKey, surfaces.length, setActualScale]);
 
   const [viewport, setViewport] = useState({ width: 1, height: 1, header: 44 });
   const [gridManual, setGridManual] = useViewState<Camera | null>("canvas.camera", null);
@@ -256,29 +305,30 @@ export function BoardStage({
     fitTop = top,
     fitRight = left + width,
     fitBottom = top + height;
-  for (const edge of flowEdges) {
+  const computedEdges = flowEdges.flatMap((edge) => {
     const a = livePositions.get(edge.from);
     const b = livePositions.get(edge.to);
-    if (!a || !b) continue;
+    if (!a || !b) return [];
     const bidirectional = edgeKeys.has(edge.to + "->" + edge.from);
     const reverse = bidirectional && edge.from > edge.to;
-    const geom = edgeCurve(
+    const geom = edgeCurve({
       a,
       b,
-      cardWidths.get(edge.from) ?? cardWidth,
-      cardWidths.get(edge.to) ?? cardWidth,
-      cardHeights.get(edge.from) ?? cardHeight,
-      cardHeights.get(edge.to) ?? cardHeight,
+      cardWA: cardWidths.get(edge.from) ?? cardWidth,
+      cardWB: cardWidths.get(edge.to) ?? cardWidth,
+      cardHA: cardHeights.get(edge.from) ?? cardHeight,
+      cardHB: cardHeights.get(edge.to) ?? cardHeight,
       bidirectional,
       reverse,
-      fanOffsets.get(edge.id) ?? 0,
-    );
+      fanOffset: fanOffsets.get(edge.id) ?? 0,
+    });
     const pillHalf = edge.label ? Math.max(46, edge.label.length * 11 + 18) / 2 : 0;
     fitLeft = Math.min(fitLeft, geom.mx - pillHalf);
     fitRight = Math.max(fitRight, geom.mx + pillHalf);
     fitTop = Math.min(fitTop, geom.minY);
     fitBottom = Math.max(fitBottom, geom.maxY);
-  }
+    return [{ edge, geom }];
+  });
   const fitWidth = Math.max(1, fitRight - fitLeft);
   const fitHeight = Math.max(1, fitBottom - fitTop);
   const [paintHost, setPaintHost] = useState<HTMLDivElement | null>(null);
@@ -349,7 +399,7 @@ export function BoardStage({
     }
     // Outside candidate cards, active drawing tools do nothing (no stray shapes and no accidental pan).
     if (!tile && e.button === 0 && !hand && ink.enabled && ink.tool !== "select") return;
-    if (!tile && e.button === 0) onBackground();
+    if (!tile && e.button === 0) clearSelectionAndTool();
     if (!free || !e.isPrimary || gesture.current || (e.button !== 0 && e.button !== 1)) return;
     const moveCard = tile && !hand && e.button === 0;
     if (moveCard && !draggableCards) return;
@@ -361,7 +411,7 @@ export function BoardStage({
     const key = tile?.dataset.surfaceKey;
     const idx = key ? surfaces.findIndex((s) => s.surfaceKey === key) : -1;
     const card = moveCard && key && idx >= 0 ? { id: key, origin: locations[idx] } : undefined;
-    if (card) onSelect(card.id);
+    if (card) selectSurface(card.id);
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -386,7 +436,7 @@ export function BoardStage({
       if (!finish) {
         setManual(g.camera);
         setDragCard({ id: g.card.id, at });
-      } else if (Math.hypot(dx, dy) > 2) onPlace(g.card.id, at);
+      } else if (Math.hypot(dx, dy) > 2) placeCanvasCard(g.card.id, at);
     } else setManual({ ...g.camera, x: g.camera.x + dx, y: g.camera.y + dy });
     if (finish) {
       gesture.current = null;
@@ -523,7 +573,7 @@ export function BoardStage({
                 : undefined
             }
           >
-            {children(surface, index, parked)}
+            <Preview surface={surface} index={index} parked={parked} />
           </div>
         ))}
         {free && !isStrip && flowEdges.length > 0 && (
@@ -541,23 +591,7 @@ export function BoardStage({
                 <path d="M 1 1.5 L 10.5 6 L 1 10.5 z" fill="#7c56e8" />
               </marker>
             </defs>
-            {flowEdges.map((edge) => {
-              const a = livePositions.get(edge.from);
-              const b = livePositions.get(edge.to);
-              if (!a || !b) return null;
-              const bidirectional = edgeKeys.has(edge.to + "->" + edge.from);
-              const reverse = bidirectional && edge.from > edge.to;
-              const geom = edgeCurve(
-                a,
-                b,
-                cardWidths.get(edge.from) ?? cardWidth,
-                cardWidths.get(edge.to) ?? cardWidth,
-                cardHeights.get(edge.from) ?? cardHeight,
-                cardHeights.get(edge.to) ?? cardHeight,
-                bidirectional,
-                reverse,
-                fanOffsets.get(edge.id) ?? 0,
-              );
+            {computedEdges.map(({ edge, geom }) => {
               const pillW = Math.max(46, edge.label.length * 11 + 18);
               return (
                 <g
@@ -618,7 +652,7 @@ export function BoardStage({
               title="手のひらで移動"
               aria-label="手のひらで移動"
               aria-pressed={hand}
-              onClick={onToggleHand}
+              onClick={toggleHand}
             >
               <Hand />
             </button>

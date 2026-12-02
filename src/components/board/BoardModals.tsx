@@ -1,4 +1,3 @@
-import type { Dispatch, RefObject, SetStateAction } from "react";
 import { ViewportForm } from "./ViewportPicker";
 import { AnchoredMarkEditor } from "./RectangleEditor";
 import { Dialog } from "../modals/Dialog";
@@ -8,212 +7,53 @@ import { ResolutionForm } from "../modals/ResolutionForm";
 import { Kanban } from "../modals/Kanban";
 import { AgentDialog } from "../modals/AgentDialog";
 import { discoverFramePaths, originOf } from "../../lib/routes";
-import type { ResponsiveDevice } from "../../lib/responsive";
-import type { ConnectedAgent } from "../../lib/agentBridge";
-import type { BoardOp, MarkPatch } from "../../lib/boardOps";
+import { buildMarkPatch } from "../../lib/boardOps";
 import { downloadRegressionSpec } from "../../lib/testExport";
-import {
-  inFeedbackView,
-  markContentFingerprint,
-  names,
-  removeMarkShape,
-  statusOf,
-  type Board,
-  type Config,
-  type DiagnosticItem,
-  type FeedbackView,
-  type Mark,
-  type Shape,
-  type ShapeKind,
-  type Tool,
-  type Variant,
-  type WorkStatus,
-} from "../../lib/model";
+import { names, removeMarkShape, type Tool } from "../../lib/model";
+import { useBoardStore } from "../../store/boardStore";
+import { editDraftGeometry } from "../../store/derived";
+import type { DraftSnapshot, Modal } from "../../store/types";
 
-export type DraftSnapshot = Pick<Mark, "start" | "end" | "extra" | "target" | "body">;
+export { buildMarkPatch, editDraftGeometry, type DraftSnapshot, type Modal };
 
-export type Modal =
-  | { type: "keys" | "viewport" | "agent" }
-  | { type: "export"; diagnosticsOnly?: { variantId: string; items: DiagnosticItem[] } }
-  | { type: "kanban"; compareMarkId?: string }
-  | { type: "variant"; variant: Variant | null; bulk?: boolean; playwright?: boolean }
-  | { type: "resolution"; mark: Mark; fromKanban?: boolean }
-  // `adding` keeps a shape tool armed for continuous drawing while the editor stays open.
-  | {
-      type: "mark";
-      mark: Mark;
-      openedMark?: Mark;
-      existing: boolean;
-      adding?: ShapeKind;
-      geometryHistory?: DraftSnapshot[];
-      geometryFuture?: DraftSnapshot[];
-    }
-  | null;
+export function BoardModals() {
+  const modal = useBoardStore((s) => s.modal);
+  const setModal = useBoardStore((s) => s.setModal);
+  const config = useBoardStore((s) => s.config);
+  const board = useBoardStore((s) => s.board);
+  const current = useBoardStore((s) => s.current);
+  const storageKey = useBoardStore((s) => s.storageKey);
+  const refs = useBoardStore((s) => s.refs);
+  const isResponsiveCanvas = useBoardStore((s) => s.isResponsiveCanvas);
+  const activeResponsiveDevices = useBoardStore((s) => s.activeResponsiveDevices);
+  const snapshotDiagnostics = useBoardStore((s) => s.diagnosticsByVariant);
+  const agents = useBoardStore((s) => s.agents);
+  const bindings = useBoardStore((s) => s.bindings);
+  const jobs = useBoardStore((s) => s.jobs);
+  const boundAgent = useBoardStore((s) => s.boundAgent);
+  const agentError = useBoardStore((s) => s.agentError);
+  const bindToAgent = useBoardStore((s) => s.bindToAgent);
+  const registerBinding = useBoardStore((s) => s.registerBinding);
+  const updateBinding = useBoardStore((s) => s.updateBinding);
+  const removeBinding = useBoardStore((s) => s.removeBinding);
+  const retryJob = useBoardStore((s) => s.retryJob);
+  const cancelJob = useBoardStore((s) => s.cancelJob);
+  const verifyingId = useBoardStore((s) => s.verifyingId);
+  const setHand = useBoardStore((s) => s.setHand);
+  const pendingConnect = useBoardStore((s) => s.pendingConnect);
+  const editingInteracting = useBoardStore((s) => s.editingInteracting);
+  const resetMarkInteraction = useBoardStore((s) => s.resetMarkInteraction);
+  const setViewport = useBoardStore((s) => s.setViewport);
+  const deleteMark = useBoardStore((s) => s.deleteMark);
+  const updateVariant = useBoardStore((s) => s.updateVariant);
+  const removeVariant = useBoardStore((s) => s.removeVariant);
+  const addManyVariants = useBoardStore((s) => s.addManyVariants);
+  const moveFeedback = useBoardStore((s) => s.moveFeedback);
+  const verifyMark = useBoardStore((s) => s.verifyMark);
+  const saveMarkModal = useBoardStore((s) => s.saveMarkModal);
+  const saveResolutionModal = useBoardStore((s) => s.saveResolutionModal);
+  const markExportSent = useBoardStore((s) => s.markExportSent);
 
-export function editDraftGeometry(
-  draft: Extract<Modal, { type: "mark" }>,
-  mark: Mark,
-  prevBodyOverride?: string,
-) {
-  const { start, end, extra, target, body } = draft.mark;
-  return {
-    ...draft,
-    mark,
-    geometryHistory: [
-      ...(draft.geometryHistory ?? []),
-      { start, end, extra, target, body: prevBodyOverride ?? body },
-    ],
-    geometryFuture: [],
-  };
-}
-
-export function buildMarkPatch(
-  m: Mark,
-  old: Mark,
-  baseline: Mark,
-): { patch: MarkPatch; inverse: MarkPatch } | null {
-  const extra = m.extra?.length ? m.extra : undefined;
-  const baseExtra = baseline.extra?.length ? baseline.extra : undefined;
-  const bodyChanged = m.body !== baseline.body;
-  const colorChanged = m.color !== baseline.color;
-  const startChanged = JSON.stringify(m.start) !== JSON.stringify(baseline.start);
-  const endChanged = JSON.stringify(m.end) !== JSON.stringify(baseline.end);
-  const extraChanged = JSON.stringify(extra ?? []) !== JSON.stringify(baseExtra ?? []);
-  const targetChanged =
-    JSON.stringify(m.target ?? null) !== JSON.stringify(baseline.target ?? null);
-  if (
-    !bodyChanged &&
-    !colorChanged &&
-    !startChanged &&
-    !endChanged &&
-    !extraChanged &&
-    !targetChanged
-  ) {
-    return null;
-  }
-  const patch: MarkPatch = {};
-  const inverse: MarkPatch = {};
-  if (bodyChanged) {
-    patch.body = m.body;
-    inverse.body = old.body;
-  }
-  if (colorChanged) {
-    patch.color = m.color;
-    inverse.color = old.color;
-  }
-  if (startChanged) {
-    patch.start = m.start;
-    inverse.start = old.start;
-  }
-  if (endChanged) {
-    patch.end = m.end;
-    inverse.end = old.end;
-  }
-  if (extraChanged) {
-    const baseList = baseExtra ?? [];
-    const curList = extra ?? [];
-    const allHaveIds = baseList.every((s) => !!s.id) && curList.every((s) => !!s.id);
-    if (allHaveIds) {
-      const baseById = new Map(baseList.map((s) => [s.id!, s]));
-      const curById = new Map(curList.map((s) => [s.id!, s]));
-      const oldById = new Map((old.extra ?? []).filter((s) => s.id).map((s) => [s.id!, s]));
-      const removedIds = baseList.filter((s) => !curById.has(s.id!)).map((s) => s.id!);
-      const added = curList.filter((s) => !baseById.has(s.id!));
-      const updated = curList.filter(
-        (s) => baseById.has(s.id!) && JSON.stringify(s) !== JSON.stringify(baseById.get(s.id!)),
-      );
-      patch.extraDiff = { removedIds, updated, added };
-      inverse.extraDiff = {
-        removedIds: added.map((s) => s.id!),
-        updated: updated.map((s) => oldById.get(s.id!)).filter((s): s is Shape => !!s),
-        added: removedIds.map((rid) => oldById.get(rid)).filter((s): s is Shape => !!s),
-      };
-    } else {
-      // Send explicit empty array so JSON serialization over WS clears the server's `extra`.
-      patch.extra = extra ?? [];
-      inverse.extra = old.extra ?? [];
-    }
-  }
-  if (targetChanged) {
-    patch.target = m.target ?? null;
-    inverse.target = old.target ?? null;
-  }
-  if (statusOf(old) === "sent") {
-    patch.status = "todo";
-    inverse.status = old.status;
-  }
-  return { patch, inverse };
-}
-
-type BoardModalsProps = {
-  modal: Modal;
-  setModal: Dispatch<SetStateAction<Modal>>;
-  config: Config;
-  board: Board;
-  rawBoardRef: RefObject<Board>;
-  current: Variant;
-  storageKey: string;
-  frames: RefObject<Map<string, HTMLIFrameElement>>;
-  responsiveFrames: RefObject<Map<string, HTMLIFrameElement>>;
-  isResponsiveCanvas: boolean;
-  activeResponsiveDevices: ResponsiveDevice[];
-  snapshotDiagnostics: Record<string, DiagnosticItem[]>;
-  agents: ConnectedAgent[];
-  boundAgent: ConnectedAgent | null;
-  agentError: string;
-  bindToAgent: (agentId: string | null) => Promise<void>;
-  verifyingId: string | null;
-  feedbackView: FeedbackView;
-  setFeedbackView: Dispatch<SetStateAction<FeedbackView>>;
-  setHand: Dispatch<SetStateAction<boolean>>;
-  setMarkId: Dispatch<SetStateAction<string | null>>;
-  setTab: Dispatch<SetStateAction<"notes" | "diagnostics">>;
-  pendingConnect: boolean;
-  editingInteracting: boolean;
-  onResetMarkInteraction: () => void;
-  dispatch: (op: BoardOp, undoOp?: BoardOp) => void;
-  setViewport: (width?: number, height?: number) => void;
-  deleteMark: (id: string) => void;
-  updateVariant: (v: Variant) => void;
-  addManyVariants: (items: Variant[], openCanvas: boolean) => void;
-  moveFeedback: (mark: Mark, status: WorkStatus, before?: string | null) => void;
-  verifyMark: (mark: Mark) => Promise<void>;
-};
-
-export function BoardModals({
-  modal,
-  setModal,
-  config,
-  board,
-  rawBoardRef,
-  current,
-  storageKey,
-  frames,
-  responsiveFrames,
-  isResponsiveCanvas,
-  activeResponsiveDevices,
-  snapshotDiagnostics,
-  agents,
-  boundAgent,
-  agentError,
-  bindToAgent,
-  verifyingId,
-  feedbackView,
-  setFeedbackView,
-  setHand,
-  setMarkId,
-  setTab,
-  pendingConnect,
-  editingInteracting,
-  onResetMarkInteraction,
-  dispatch,
-  setViewport,
-  deleteMark,
-  updateVariant,
-  addManyVariants,
-  moveFeedback,
-  verifyMark,
-}: BoardModalsProps) {
   return (
     <>
       {modal?.type === "viewport" && (
@@ -278,7 +118,7 @@ export function BoardModals({
             setModal((old) => (old?.type === "mark" ? { ...old, adding: kind ?? undefined } : old));
           }}
           onClose={() => {
-            onResetMarkInteraction();
+            resetMarkInteraction();
             setModal(null);
           }}
           onRemoveShape={(index, nextBody, prevBody) =>
@@ -296,27 +136,7 @@ export function BoardModals({
                 : old,
             )
           }
-          onSave={(m) => {
-            const old = rawBoardRef.current.marks.find((note) => note.id === m.id);
-            if (old) {
-              const result = buildMarkPatch(m, old, modal.openedMark ?? old);
-              if (result) {
-                dispatch(
-                  { type: "updateMark", id: m.id, patch: result.patch },
-                  { type: "updateMark", id: m.id, patch: result.inverse },
-                );
-              }
-            } else if (
-              !modal.existing &&
-              (m.variant === null || rawBoardRef.current.variants.some((v) => v.id === m.variant))
-            ) {
-              dispatch({ type: "addMark", mark: m }, { type: "deleteMark", id: m.id });
-            }
-            if (!modal.existing && !inFeedbackView(m, feedbackView)) setFeedbackView("open");
-            setMarkId(m.id);
-            setTab("notes");
-            setModal(null);
-          }}
+          onSave={saveMarkModal}
           onDelete={() => {
             deleteMark(modal.mark.id);
             setModal(null);
@@ -332,32 +152,10 @@ export function BoardModals({
           onClose={() => setModal(null)}
           onSave={updateVariant}
           onSaveMany={addManyVariants}
-          onDiscoverLinks={() => discoverFramePaths(frames.current.get(current.id), current.url)}
+          onDiscoverLinks={() => discoverFramePaths(refs.frames.get(current.id), current.url)}
           onRemove={
             modal.variant && board.variants.length > 1
-              ? () => {
-                  const id = modal.variant!.id;
-                  const removedIndex = rawBoardRef.current.variants.findIndex(
-                    (item) => item.id === id,
-                  );
-                  const removed =
-                    removedIndex >= 0 ? rawBoardRef.current.variants[removedIndex] : undefined;
-                  const removedMarks = rawBoardRef.current.marks.filter((m) => m.variant === id);
-                  const wasPreferred = rawBoardRef.current.preferred === id;
-                  dispatch(
-                    { type: "removeVariant", id },
-                    removed
-                      ? {
-                          type: "upsertVariant",
-                          variant: removed,
-                          insertIndex: removedIndex,
-                          restorePreferred: wasPreferred,
-                          restoreMarks: removedMarks,
-                        }
-                      : undefined,
-                  );
-                  setModal(null);
-                }
+              ? () => removeVariant(modal.variant!.id)
               : undefined
           }
         />
@@ -378,35 +176,26 @@ export function BoardModals({
         <ResolutionForm
           mark={modal.mark}
           onClose={() => setModal(modal.fromKanban ? { type: "kanban" } : null)}
-          onSave={(body) => {
-            const at = new Date().toISOString();
-            const old = rawBoardRef.current.marks.find((m) => m.id === modal.mark.id);
-            dispatch(
-              {
-                type: "updateMark",
-                id: modal.mark.id,
-                patch: { status: "done", resolution: { body, at } },
-              },
-              old
-                ? {
-                    type: "updateMark",
-                    id: old.id,
-                    patch: { status: old.status, resolution: old.resolution },
-                  }
-                : undefined,
-            );
-            setModal(modal.fromKanban ? { type: "kanban" } : null);
-          }}
+          onSave={saveResolutionModal}
         />
       )}
       {modal?.type === "agent" && (
         <AgentDialog
           boardKey={storageKey}
           project={config.project}
+          currentPageUrl={current.url}
+          currentPageName={current.name}
           agents={agents}
+          bindings={bindings}
+          jobs={jobs}
           boundAgent={boundAgent}
           error={agentError}
           onBind={bindToAgent}
+          onRegisterBinding={registerBinding}
+          onUpdateBinding={updateBinding}
+          onRemoveBinding={removeBinding}
+          onRetryJob={retryJob}
+          onCancelJob={cancelJob}
           onClose={() => setModal(null)}
         />
       )}
@@ -415,43 +204,21 @@ export function BoardModals({
           config={config}
           board={board}
           active={current.id}
-          frames={frames.current}
+          frames={refs.frames}
           responsive={isResponsiveCanvas}
           responsiveList={activeResponsiveDevices}
-          responsiveFrames={responsiveFrames.current}
+          responsiveFrames={refs.responsiveFrames}
           boardKey={storageKey}
           agents={agents}
+          bindings={bindings}
+          jobs={jobs}
           boundAgent={boundAgent}
           diagnosticsByVariant={snapshotDiagnostics}
           diagnosticsOnly={modal.diagnosticsOnly}
           onBindAgent={bindToAgent}
+          onRegisterBinding={registerBinding}
           onOpenAgent={() => setModal({ type: "agent" })}
-          onSent={(ids, exportId, fingerprints, sourceStatuses, exportSeq) => {
-            if (
-              rawBoardRef.current.marks.some(
-                (m) =>
-                  ids.includes(m.id) &&
-                  (!fingerprints ||
-                    !(m.id in fingerprints) ||
-                    markContentFingerprint(m) === fingerprints[m.id]) &&
-                  ((statusOf(m) === "todo" &&
-                    (!sourceStatuses ||
-                      !(m.id in sourceStatuses) ||
-                      sourceStatuses[m.id] === "todo")) ||
-                    (exportId &&
-                      m.lastExportId !== exportId &&
-                      (exportSeq == null || (m.lastExportSeq ?? 0) <= exportSeq))),
-              )
-            )
-              dispatch({
-                type: "setMarksSent",
-                ids,
-                exportId,
-                exportSeq,
-                fingerprints,
-                sourceStatuses,
-              });
-          }}
+          onSent={markExportSent}
           onClose={() => setModal(null)}
         />
       )}

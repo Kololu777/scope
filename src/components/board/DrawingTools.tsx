@@ -15,7 +15,10 @@ import {
   Undo2,
 } from "lucide-react";
 import { colors, names } from "../../lib/model";
-import type { Config, Tool } from "../../lib/model";
+import type { Tool } from "../../lib/model";
+import { useBoardStore } from "../../store/boardStore";
+import { inspectCapabilityLabel } from "../../store/derived";
+
 const dockTools: readonly Tool[] = ["select", "rectangle", "comment", "arrow", "ellipse"];
 export const icons = {
   select: MousePointer2,
@@ -25,40 +28,52 @@ export const icons = {
   ellipse: Circle,
   text: Type,
 };
-type Props = {
-  onDelete?: () => void;
-  activeTool: Tool | null;
-  inspectActive?: boolean;
-  canInspect?: boolean;
-  inspectTitle?: string;
-  onInspectToggle?: () => void;
-  shortcuts: Config["shortcuts"];
-  choose: (t: Tool) => void;
-  color: string;
-  setColor: (c: string) => void;
-  canUndo: boolean;
-  canRedo: boolean;
-  undo: () => void;
-  redo: () => void;
-};
-export function DrawingTools({
-  onDelete,
-  activeTool,
-  inspectActive = false,
-  canInspect = false,
-  inspectTitle,
-  onInspectToggle,
-  shortcuts,
-  choose,
-  color,
-  setColor,
-  canUndo,
-  canRedo,
-  undo,
-  redo,
-}: Props) {
-  const [palette, setPalette] = useViewState("palette", false),
-    paletteRef = useRef<HTMLDivElement>(null);
+
+export function DrawingTools() {
+  const modal = useBoardStore((s) => s.modal);
+  const annotate = useBoardStore((s) => s.annotate);
+  const hand = useBoardStore((s) => s.hand);
+  const inspectMode = useBoardStore((s) => s.inspectMode);
+  const tool = useBoardStore((s) => s.tool);
+  const tab = useBoardStore((s) => s.tab);
+  const markId = useBoardStore((s) => s.markId);
+  const currentId = useBoardStore((s) => s.current.id);
+  const visibleMarks = useBoardStore((s) => s.visibleMarks);
+  const activeInspectCap = useBoardStore((s) => s.activeInspectCap);
+  const shortcuts = useBoardStore((s) => s.config.shortcuts);
+  const color = useBoardStore((s) => s.color);
+  const boardCanUndo = useBoardStore((s) => s.canUndo);
+  const boardCanRedo = useBoardStore((s) => s.canRedo);
+  const choose = useBoardStore((s) => s.chooseTool);
+  const setColor = useBoardStore((s) => s.setColor);
+  const toggleInspectMode = useBoardStore((s) => s.toggleInspectMode);
+  const boardUndo = useBoardStore((s) => s.undo);
+  const boardRedo = useBoardStore((s) => s.redo);
+  const undoDraftGeometry = useBoardStore((s) => s.undoDraftGeometry);
+  const redoDraftGeometry = useBoardStore((s) => s.redoDraftGeometry);
+  const deleteMark = useBoardStore((s) => s.deleteMark);
+
+  const anchoredMark = modal?.type === "mark" ? modal.mark : null;
+  const adding = modal?.type === "mark" ? (modal.adding ?? null) : null;
+  const activeTool = adding ?? (annotate && !hand && !inspectMode ? tool : null);
+  const inspectActive = annotate && !hand && inspectMode;
+  const canInspect = !anchoredMark && activeInspectCap.state === "ready";
+  const inspectShortcut = shortcuts.inspect ? " (" + shortcuts.inspect.toUpperCase() + ")" : "";
+  const inspectTitle = anchoredMark
+    ? `要素を調べる${inspectShortcut} — 注釈の編集中は使用できません`
+    : `要素を調べる${inspectShortcut} — ${inspectCapabilityLabel(activeInspectCap)}`;
+
+  const selectedMark = visibleMarks.find(
+    (m) => m.id === markId && (m.variant === null || m.variant === currentId),
+  );
+  const canDelete = annotate && tab === "notes" && !inspectMode && Boolean(selectedMark);
+  const canUndo = modal?.type === "mark" ? (modal.geometryHistory?.length ?? 0) > 0 : boardCanUndo;
+  const canRedo = modal?.type === "mark" ? (modal.geometryFuture?.length ?? 0) > 0 : boardCanRedo;
+  const undo = modal?.type === "mark" ? undoDraftGeometry : boardUndo;
+  const redo = modal?.type === "mark" ? redoDraftGeometry : boardRedo;
+
+  const [palette, setPalette] = useViewState("palette", false);
+  const paletteRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!palette) return;
     const close = (e: PointerEvent) => {
@@ -66,7 +81,8 @@ export function DrawingTools({
     };
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
-  }, [palette]);
+  }, [palette, setPalette]);
+
   return (
     <div
       className="tool-area"
@@ -90,23 +106,17 @@ export function DrawingTools({
               </button>
             );
           })}
-          {onInspectToggle && (
-            <button
-              type="button"
-              className="dock-btn"
-              title={
-                inspectTitle ??
-                "要素を調べる" +
-                  (shortcuts.inspect ? " (" + shortcuts.inspect.toUpperCase() + ")" : "")
-              }
-              aria-label="要素を調べるツール"
-              aria-pressed={inspectActive}
-              disabled={!canInspect}
-              onClick={onInspectToggle}
-            >
-              <ScanLine />
-            </button>
-          )}
+          <button
+            type="button"
+            className="dock-btn"
+            title={inspectTitle}
+            aria-label="要素を調べるツール"
+            aria-pressed={inspectActive}
+            disabled={!canInspect}
+            onClick={toggleInspectMode}
+          >
+            <ScanLine />
+          </button>
         </div>
         <i className="tool-divider" />
         <div className="palette-wrap" ref={paletteRef}>
@@ -138,12 +148,12 @@ export function DrawingTools({
           )}
         </div>
         <i className="tool-divider" />
-        {onDelete && (
+        {canDelete && selectedMark && (
           <button
             className="dock-btn remove-mark"
             title="選択した注釈を削除 (Delete)"
             aria-label="選択した注釈を削除"
-            onClick={onDelete}
+            onClick={() => deleteMark(selectedMark.id)}
           >
             <Trash2 />
           </button>

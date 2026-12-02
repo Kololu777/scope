@@ -1,184 +1,44 @@
 // Local-only bridge connecting Scope boards, PTY TUI wrappers, Playwright worker, and the MCP server.
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { mkdir, readdir, readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import {
+  createAgentRegistryStore,
+  inferAgentKind,
+  normalizeCwd,
+  resolveBindingForContext,
+  routingKeyForBinding,
+} from "./agent-registry-store.mjs";
+import { createAgentDispatcher } from "./agent-dispatcher.mjs";
 import { createBoardStore } from "./board-store.mjs";
+import { listExports, readExportMeta, saveExportArtifacts } from "./export-store.mjs";
+import { VALID_RESOURCE_ID, writeAtomic } from "./fs-utils.mjs";
+import { extractSameOriginLinks } from "./html-links.mjs";
+import {
+  isAllowedBrowserGet,
+  isAllowedOrigin,
+  openSse,
+  parseOpMeta,
+  readJsonBody,
+  requestOrigin,
+  requireTrimmedUrl,
+  sendJson,
+  sendSafeFile,
+  writeSse,
+} from "./http-utils.mjs";
 import { createPlaywrightWorker } from "./pw-worker.mjs";
 import { attachWebSocketPath } from "./ws-server.mjs";
 
-const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_UPDATES = 500;
 const KEEPALIVE_MS = 15_000;
-const VALID_ID = /^[a-z0-9][a-z0-9_-]{1,63}$/i;
 const VALID_STATUS = new Set(["doing", "done"]);
-
-function isLoopbackHost(hostname) {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
-}
-
-function isAllowedOrigin(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    return isLoopbackHost(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedBrowserGet(req) {
-  const fetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
-  if (fetchSite === "cross-site") return false;
-  if (!isAllowedOrigin(req)) return false;
-  const referer = req.headers.referer;
-  if (referer) {
-    try {
-      if (!isLoopbackHost(new URL(referer).hostname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sendJson(res, status, data) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store");
-  res.end(JSON.stringify(data));
-}
-
-function writeSse(res, event, data) {
-  try {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function readJsonBody(req) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw Object.assign(new Error("Payload too large"), { status: 413 });
-    chunks.push(chunk);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (!raw.trim()) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw Object.assign(new Error("Invalid JSON body"), { status: 400 });
-  }
-}
 
 function shortExportId() {
   return randomBytes(4).toString("hex");
 }
 
-function requestOrigin(req) {
-  if (typeof req.headers.origin === "string" && req.headers.origin) return req.headers.origin;
-  const host = req.headers.host || "127.0.0.1:5173";
-  return `http://${host}`;
-}
-
 export function makeDispatchInstruction(exportId) {
   return `Scope MCP の get_export("${exportId}") を呼んでレビュー内容と画像を確認し、対応してください。修正後は verify_export("${exportId}") で Before/After 画像を自己確認し、問題なければ report_feedback_status で exportId "${exportId}" の完了報告をしてください。`;
-}
-
-function dedupeRepeatedPhrase(text) {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) {
-    for (let len = 1; len <= Math.floor(words.length / 2); len++) {
-      if (words.length % len !== 0) continue;
-      const chunk = words.slice(0, len).join(" ");
-      let repeated = true;
-      for (let i = len; i < words.length; i += len) {
-        if (
-          words
-            .slice(i, i + len)
-            .join(" ")
-            .toLowerCase() !== chunk.toLowerCase()
-        ) {
-          repeated = false;
-          break;
-        }
-      }
-      if (repeated) return chunk;
-    }
-  }
-  return text;
-}
-
-function cleanHtmlLabel(rawInner, ariaLabel) {
-  const plain = rawInner
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
-  const deduped = dedupeRepeatedPhrase(plain);
-  const aria = (ariaLabel ?? "").replace(/\s+/g, " ").trim();
-  const picked = deduped && deduped.length <= 22 ? deduped : aria || deduped;
-  if (!picked) return "";
-  return picked.length > 18 ? picked.slice(0, 17) + "…" : picked;
-}
-
-function extractSameOriginLinks(html, finalUrl) {
-  const base = new URL(finalUrl);
-  const stripped = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
-
-  const navRanges = [];
-  const navRe = /<nav\b[^>]*>[\s\S]*?<\/nav>/gi;
-  for (const m of stripped.matchAll(navRe)) {
-    const body = m[0];
-    const count = (body.match(/<a\b[^>]*href=/gi) ?? []).length;
-    if (count >= 3 && typeof m.index === "number") {
-      navRanges.push([m.index, m.index + body.length]);
-    }
-  }
-  const inGlobalNav = (idx) => navRanges.some(([a, b]) => idx >= a && idx < b);
-
-  const byHref = new Map();
-  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-  for (const m of stripped.matchAll(anchorRe)) {
-    const attrs = m[1];
-    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-    const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "").trim();
-    if (
-      !rawHref ||
-      rawHref === "#" ||
-      rawHref.startsWith("mailto:") ||
-      rawHref.startsWith("tel:") ||
-      rawHref.startsWith("javascript:")
-    )
-      continue;
-    let resolved;
-    try {
-      resolved = new URL(rawHref, base.href);
-    } catch {
-      continue;
-    }
-    if (resolved.origin !== base.origin) continue;
-    const ariaMatch = /\baria-label\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
-    const label = cleanHtmlLabel(m[2], ariaMatch?.[1] ?? ariaMatch?.[2] ?? "");
-    const globalNav = typeof m.index === "number" ? inGlobalNav(m.index) : false;
-    const existing = byHref.get(resolved.href);
-    if (!existing) {
-      byHref.set(resolved.href, { href: resolved.href, label, globalNav });
-    } else {
-      if (existing.globalNav && !globalNav) existing.globalNav = false;
-      if (!existing.label && label) existing.label = label;
-    }
-  }
-  return Array.from(byHref.values());
 }
 
 function matchesAgentPref(agent, pref) {
@@ -193,22 +53,68 @@ function matchesAgentPref(agent, pref) {
 
 export function createAgentBridge(options = {}) {
   const rootDir = resolve(
-    options.rootDir ?? process.env.SCOPE_HANDOFF_DIR ?? join(".scope-local", "handoff"),
+    options.rootDir ??
+      process.env.SCOPE_HANDOFF_DIR ??
+      (options.runtimeDir ? join(options.runtimeDir, "handoff") : join(".scope-local", "handoff")),
   );
   const exportsDir = join(rootDir, "exports");
   const updatesFile = join(rootDir, "updates.json");
   const runtimeDir = resolve(options.runtimeDir ?? dirname(rootDir));
   const boardStore = createBoardStore({ boardsDir: options.boardsDir });
+  const registryStore = createAgentRegistryStore({ rootDir });
+
+  /** @type {Map<string, any>} */
+  const agents = new Map();
+  /** @type {Set<{ res: any, boardKey: string, timer: any }>} */
+  const browsers = new Set();
+  /**
+   * @type {Set<{
+   *   conn: any,
+   *   profileId: string,
+   *   boardKey: string,
+   *   visible: boolean,
+   *   preferredAgent: any,
+   *   timer: any,
+   * }>}
+   */
+  const wsClients = new Set();
+  /** @type {Map<string, { at: number, url: string, links: any[] }>} */
+  const linkCache = new Map();
+
+  let updateQueue = Promise.resolve();
+  let lastExportSeq = 0;
+
+  function nextExportSeq() {
+    const now = Date.now();
+    lastExportSeq = now > lastExportSeq ? now : lastExportSeq + 1;
+    return lastExportSeq;
+  }
+
+  function broadcastWs(payload, predicate) {
+    for (const ws of wsClients) {
+      if (predicate && !predicate(ws)) continue;
+      if (!ws.conn.send(payload)) {
+        clearInterval(ws.timer);
+        wsClients.delete(ws);
+      }
+    }
+  }
+
+  function broadcastSse(event, payload, predicate) {
+    for (const client of browsers) {
+      if (predicate && !predicate(client)) continue;
+      if (!writeSse(client.res, event, payload)) {
+        clearInterval(client.timer);
+        browsers.delete(client);
+      }
+    }
+  }
+
   const pwWorker = createPlaywrightWorker({
     runtimeDir,
     snapshotsDir: options.snapshotsDir,
     onEvent: (type, payload) => {
-      for (const ws of wsClients) {
-        if (!ws.conn.send({ type, ...payload })) {
-          clearInterval(ws.timer);
-          wsClients.delete(ws);
-        }
-      }
+      broadcastWs({ type, ...payload });
     },
   });
 
@@ -258,32 +164,6 @@ export function createAgentBridge(options = {}) {
   // Sweep stale unreferenced snapshots on startup in background.
   void pruneSnapshotsNow().catch(() => {});
 
-  /** @type {Map<string, any>} */
-  const agents = new Map();
-  /** @type {Set<{ res: any, boardKey: string, timer: any }>} */
-  const browsers = new Set();
-  /**
-   * @type {Set<{
-   *   conn: any,
-   *   profileId: string,
-   *   boardKey: string,
-   *   visible: boolean,
-   *   preferredAgent: any,
-   *   timer: any,
-   * }>}
-   */
-  const wsClients = new Set();
-  /** @type {Map<string, { at: number, url: string, links: any[] }>} */
-  const linkCache = new Map();
-
-  let updateQueue = Promise.resolve();
-  let lastExportSeq = 0;
-  function nextExportSeq() {
-    const now = Date.now();
-    lastExportSeq = now > lastExportSeq ? now : lastExportSeq + 1;
-    return lastExportSeq;
-  }
-
   function serializeAgent(a) {
     return {
       id: a.id,
@@ -305,56 +185,103 @@ export function createAgentBridge(options = {}) {
   }
 
   function broadcastAgents() {
-    const payload = { agents: serializeAgents() };
-    for (const client of browsers) {
-      if (!writeSse(client.res, "agents", payload)) {
-        clearInterval(client.timer);
-        browsers.delete(client);
-      }
-    }
-    for (const ws of wsClients) {
-      if (!ws.conn.send({ type: "agents", agents: payload.agents })) {
-        clearInterval(ws.timer);
-        wsClients.delete(ws);
-      }
-    }
+    const list = serializeAgents();
+    broadcastSse("agents", { agents: list });
+    broadcastWs({ type: "agents", agents: list });
   }
 
+  function broadcastBindings() {
+    const list = registryStore.listBindings();
+    broadcastSse("bindings", { bindings: list });
+    broadcastWs({ type: "bindings", bindings: list });
+  }
+
+  function broadcastJobs() {
+    const list = registryStore.listJobs();
+    broadcastSse("jobs", { jobs: list });
+    broadcastWs({ type: "jobs", jobs: list });
+  }
+
+  function findLiveTuiForBinding(binding) {
+    if (!binding) return null;
+    if (binding.connectedTuiId && agents.has(binding.connectedTuiId)) {
+      return agents.get(binding.connectedTuiId);
+    }
+    const targetCwd = normalizeCwd(binding.cwd);
+    if (!targetCwd) return null;
+    for (const a of agents.values()) {
+      if (normalizeCwd(a.cwd) !== targetCwd) continue;
+      const kind = inferAgentKind(a.agentKind || a.name);
+      if (!kind || kind === binding.agentKind) return a;
+    }
+    return null;
+  }
+
+  function pushJobToTui(liveTui, job, binding) {
+    const ok = writeSse(liveTui.res, "dispatch", {
+      exportId: job.exportId,
+      jobId: job.id,
+      attempt: job.attempt,
+      bindingId: binding.id,
+      project: job.project,
+      instruction: job.instruction,
+    });
+    if (!ok) {
+      clearInterval(liveTui.timer);
+      agents.delete(liveTui.id);
+      broadcastAgents();
+      return false;
+    }
+    liveTui.busy = true;
+    liveTui.lastExportId = job.exportId;
+    broadcastAgents();
+    return true;
+  }
+
+  const dispatcher = createAgentDispatcher({
+    store: registryStore,
+    findLiveTuiForBinding,
+    pushToTui: pushJobToTui,
+    getLiveTuiIds: () => new Set(agents.keys()),
+    onBindingsChanged: broadcastBindings,
+    onJobsChanged: broadcastJobs,
+    onMockComplete: (job, summary) => {
+      if (!job.markIds?.length) return;
+      const update = {
+        id: randomUUID(),
+        exportId: job.exportId,
+        boardKey: job.boardKey || "",
+        markIds: job.markIds,
+        status: "done",
+        resolution: summary,
+        at: new Date().toISOString(),
+      };
+      void recordUpdate(update)
+        .then(() => broadcastStatus(update))
+        .catch(() => {});
+    },
+  });
+  dispatcher.recoverOnStartup();
+  dispatcher.startReaper();
+
   function broadcastStatus(update) {
-    for (const client of browsers) {
-      if (client.boardKey && update.boardKey && client.boardKey !== update.boardKey) continue;
-      if (!writeSse(client.res, "status", { update })) {
-        clearInterval(client.timer);
-        browsers.delete(client);
-      }
-    }
-    for (const ws of wsClients) {
-      if (ws.boardKey && update.boardKey && ws.boardKey !== update.boardKey) continue;
-      if (!ws.conn.send({ type: "status", update })) {
-        clearInterval(ws.timer);
-        wsClients.delete(ws);
-      }
-    }
+    const matchBoard = (c) => !c.boardKey || !update.boardKey || c.boardKey === update.boardKey;
+    broadcastSse("status", { update }, matchBoard);
+    broadcastWs({ type: "status", update }, matchBoard);
   }
 
   function broadcastBoardSync(profileId, boardKey, rev, board, ackOpId = null) {
-    for (const ws of wsClients) {
-      if (ws.profileId !== profileId || ws.boardKey !== boardKey) continue;
-      if (!ws.conn.send({ type: "board.sync", boardKey, rev, board, ackOpId })) {
-        clearInterval(ws.timer);
-        wsClients.delete(ws);
-      }
-    }
+    broadcastWs(
+      { type: "board.sync", boardKey, rev, board, ackOpId },
+      (ws) => ws.profileId === profileId && ws.boardKey === boardKey,
+    );
   }
 
   function broadcastVerified(boardKey, report) {
-    for (const ws of wsClients) {
-      if (ws.boardKey && boardKey && ws.boardKey !== boardKey) continue;
-      if (!ws.conn.send({ type: "export.verified", boardKey, report })) {
-        clearInterval(ws.timer);
-        wsClients.delete(ws);
-      }
-    }
+    broadcastWs(
+      { type: "export.verified", boardKey, report },
+      (ws) => !ws.boardKey || !boardKey || ws.boardKey === boardKey,
+    );
   }
 
   function reconcileAutoBind() {
@@ -396,6 +323,19 @@ export function createAgentBridge(options = {}) {
     if (changed) broadcastAgents();
   }
 
+  function autoFallbackBind(boardKey, agentId) {
+    const target = agents.get(agentId);
+    const boardAlreadyBound = [...agents.values()].some((a) => a.boundBoardKey === boardKey);
+    if (!target || boardAlreadyBound || target.boundBoardKey !== null || !target.autoBindEligible) {
+      return false;
+    }
+    target.boundBoardKey = boardKey;
+    target.boundSource = "AutoFallback";
+    target.autoBindEligible = false;
+    broadcastAgents();
+    return true;
+  }
+
   function manualBind(boardKey, agentId) {
     for (const existing of agents.values()) {
       if (existing.boundBoardKey === boardKey) {
@@ -413,6 +353,29 @@ export function createAgentBridge(options = {}) {
       }
     }
     broadcastAgents();
+  }
+
+  async function readUpdates() {
+    try {
+      const parsed = JSON.parse(await readFile(updatesFile, "utf8"));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      if (error && error.code === "ENOENT") return [];
+      throw error;
+    }
+  }
+
+  function recordUpdate(update) {
+    const task = updateQueue.then(async () => {
+      await mkdir(rootDir, { recursive: true });
+      const current = await readUpdates();
+      if (current.some((u) => u && u.id === update.id)) return update;
+      const next = [...current.slice(-(MAX_UPDATES - 1)), update];
+      await writeAtomic(updatesFile, JSON.stringify(next, null, 2));
+      return update;
+    });
+    updateQueue = task.catch(() => {});
+    return task;
   }
 
   function attachWebSocket(httpServer) {
@@ -470,6 +433,8 @@ export function createAgentBridge(options = {}) {
             rev,
             board,
             agents: serializeAgents(),
+            bindings: registryStore.listBindings(),
+            jobs: registryStore.listJobs(),
             updates,
           });
           return;
@@ -483,10 +448,7 @@ export function createAgentBridge(options = {}) {
         }
 
         if (msg.type === "board.op") {
-          const boardKey = typeof msg.boardKey === "string" ? msg.boardKey : session.boardKey;
-          const opId = typeof msg.opId === "string" ? msg.opId : "";
-          const clientId = typeof msg.clientId === "string" ? msg.clientId : "";
-          const clientSeq = typeof msg.clientSeq === "number" ? msg.clientSeq : 0;
+          const { boardKey, opId, clientId, clientSeq } = parseOpMeta(msg, session.boardKey);
           if (!boardKey || !msg.op) return;
           try {
             const result = await boardStore.applyOp(
@@ -529,85 +491,799 @@ export function createAgentBridge(options = {}) {
     });
   }
 
-  async function readUpdates() {
-    try {
-      const parsed = JSON.parse(await readFile(updatesFile, "utf8"));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (error) {
-      if (error && error.code === "ENOENT") return [];
-      throw error;
+  async function handlePwRoute(method, path, req, res) {
+    if (method === "GET" && path === "/api/pw/status") {
+      sendJson(res, 200, pwWorker.status());
+      return true;
     }
+
+    if (method === "POST" && path === "/api/pw/capture") {
+      const body = await readJsonBody(req);
+      const targetUrl = requireTrimmedUrl(body, res);
+      if (!targetUrl) return true;
+      const captured = await pwWorker.capture({
+        url: targetUrl,
+        viewport: body.viewport,
+        scroll: body.scroll,
+        fullPage: body.fullPage === true,
+        colorScheme: body.colorScheme,
+        waitMs: body.waitMs,
+        steps: body.steps,
+      });
+      sendJson(res, 200, captured);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/snapshot") {
+      const body = await readJsonBody(req);
+      const targetUrl = requireTrimmedUrl(body, res);
+      if (!targetUrl) return true;
+      const snap = await pwWorker.snapshot({
+        url: targetUrl,
+        viewport: body.viewport,
+        scroll: body.scroll,
+        colorScheme: body.colorScheme,
+        waitMs: body.waitMs,
+        steps: body.steps,
+      });
+      void pruneSnapshotsNow([snap.meta?.id]).catch(() => {});
+      sendJson(res, 200, snap);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/snapshots/prune") {
+      const body = await readJsonBody(req);
+      const keep = Array.isArray(body.keepIds) ? body.keepIds : [];
+      const result = await pruneSnapshotsNow(keep);
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/pw/snapshots/")) {
+      const snapId = decodeURIComponent(path.slice("/api/pw/snapshots/".length));
+      if (!VALID_RESOURCE_ID.test(snapId)) {
+        sendJson(res, 400, { error: "Invalid snapshot id" });
+        return true;
+      }
+      if ((await collectReferencedSnapshotIds()).has(snapId)) {
+        sendJson(res, 409, { error: "ボードまたは取り消し履歴で使用中の静止画です。" });
+        return true;
+      }
+      const deleted = await pwWorker.deleteSnapshot(snapId);
+      sendJson(res, 200, { ok: deleted, id: snapId });
+      return true;
+    }
+
+    if (method === "GET" && path.startsWith("/api/pw/snapshots/")) {
+      const parts = path.slice("/api/pw/snapshots/".length).split("/");
+      if (parts.length !== 2 || !VALID_RESOURCE_ID.test(parts[0])) {
+        sendJson(res, 400, { error: "Invalid snapshot path" });
+        return true;
+      }
+      const [snapId, fileName] = parts;
+      const mime =
+        fileName === "image.png"
+          ? "image/png"
+          : fileName === "dom-map.json" ||
+              fileName === "diagnostics.json" ||
+              fileName === "meta.json"
+            ? "application/json; charset=utf-8"
+            : null;
+      if (!mime) {
+        sendJson(res, 404, { error: "Not found" });
+        return true;
+      }
+      await sendSafeFile(
+        res,
+        pwWorker.snapshotsDir,
+        join(pwWorker.snapshotsDir, snapId, fileName),
+        mime,
+      );
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/matrix") {
+      const body = await readJsonBody(req);
+      const targetUrl = requireTrimmedUrl(body, res);
+      if (!targetUrl) return true;
+      const result = await pwWorker.matrix({
+        url: targetUrl,
+        profiles: body.profiles,
+        waitMs: body.waitMs,
+      });
+      void pruneSnapshotsNow(result.items.map((it) => it.snapshot?.id)).catch(() => {});
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/crawl") {
+      const body = await readJsonBody(req);
+      const targetUrl = requireTrimmedUrl(body, res);
+      if (!targetUrl) return true;
+      const result = await pwWorker.crawl({
+        url: targetUrl,
+        maxPages: body.maxPages,
+        maxDepth: body.maxDepth,
+        viewport: body.viewport,
+        captureSnapshots: body.captureSnapshots !== false,
+        steps: body.steps,
+        waitMs: body.waitMs,
+      });
+      void pruneSnapshotsNow(result.pages.map((p) => p.snapshot?.id)).catch(() => {});
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/auth") {
+      const body = await readJsonBody(req);
+      if (
+        typeof body.url !== "string" ||
+        !body.storageState ||
+        typeof body.storageState !== "object"
+      ) {
+        sendJson(res, 400, { error: "url and storageState are required" });
+        return true;
+      }
+      const saved = await pwWorker.saveAuthState(body.url.trim(), body.storageState);
+      sendJson(res, 200, saved);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/pw/verify") {
+      const body = await readJsonBody(req);
+      const exportId = typeof body.exportId === "string" ? body.exportId.trim() : "";
+      const meta = exportId ? await readExportMeta(exportsDir, exportId) : null;
+      if (!meta) {
+        sendJson(res, 404, { error: "Export not found" });
+        return true;
+      }
+      const report = await pwWorker.verify({
+        exportDir: join(exportsDir, exportId),
+        meta,
+        markIds: Array.isArray(body.markIds) ? body.markIds : undefined,
+        waitMs: body.waitMs,
+      });
+      broadcastVerified(meta.boardKey || "", report);
+      sendJson(res, 200, { ok: true, report });
+      return true;
+    }
+
+    return false;
   }
 
-  function recordUpdate(update) {
-    const task = updateQueue.then(async () => {
-      await mkdir(rootDir, { recursive: true });
-      const current = await readUpdates();
-      if (current.some((u) => u && u.id === update.id)) return update;
-      const next = [...current.slice(-(MAX_UPDATES - 1)), update];
-      const temp = `${updatesFile}.${randomUUID()}.tmp`;
-      await writeFile(temp, JSON.stringify(next, null, 2));
-      await rename(temp, updatesFile);
-      return update;
+  async function handleBoardRoute(method, path, req, res) {
+    if (method !== "POST" || path !== "/api/board/op") return false;
+    const body = await readJsonBody(req);
+    const profileId =
+      typeof body.profileId === "string" && body.profileId
+        ? body.profileId.slice(0, 80)
+        : "default";
+    const { boardKey, opId, clientId, clientSeq } = parseOpMeta(body);
+    if (!boardKey || !body.op) {
+      sendJson(res, 400, { error: "boardKey and op are required" });
+      return true;
+    }
+    let result;
+    try {
+      result = await boardStore.applyOp(profileId, boardKey, opId, body.op, body.seed, {
+        clientId,
+        clientSeq,
+      });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : "Board persistence failed",
+      });
+      return true;
+    }
+    if (!result) {
+      sendJson(res, 404, { error: "Board not initialized" });
+      return true;
+    }
+    if (!result.deferred) {
+      broadcastBoardSync(profileId, boardKey, result.rev, result.board, opId);
+    }
+    sendJson(res, 200, {
+      ok: true,
+      rev: result.rev,
+      board: result.board,
+      deferred: !!result.deferred,
     });
-    updateQueue = task.catch(() => {});
-    return task;
+    return true;
   }
 
-  async function readExportMeta(id) {
-    if (!VALID_ID.test(id)) return null;
-    try {
-      return JSON.parse(await readFile(join(exportsDir, id, "meta.json"), "utf8"));
-    } catch (error) {
-      if (error && error.code === "ENOENT") return null;
-      throw error;
+  async function handleExportsRoute(method, path, url, req, res) {
+    if (method === "GET" && path === "/api/agent/exports") {
+      sendJson(res, 200, { exports: await listExports(exportsDir) });
+      return true;
     }
-  }
 
-  async function listExports() {
-    let entries = [];
-    try {
-      entries = await readdir(exportsDir, { withFileTypes: true });
-    } catch (error) {
-      if (error && error.code === "ENOENT") return [];
-      throw error;
+    if (method === "GET" && path.startsWith("/api/agent/exports/")) {
+      const rest = path.slice("/api/agent/exports/".length);
+      const afterMatch = /^([^/]+)\/after\/(\d+)\/([^/]+)$/.exec(rest);
+      if (afterMatch) {
+        const [, rawId, rev, rawFile] = afterMatch;
+        const id = decodeURIComponent(rawId);
+        const fileName = decodeURIComponent(rawFile);
+        if (!VALID_RESOURCE_ID.test(id)) {
+          sendJson(res, 400, { error: "Invalid export id" });
+          return true;
+        }
+        const mime = fileName.endsWith(".png")
+          ? "image/png"
+          : fileName.endsWith(".json")
+            ? "application/json; charset=utf-8"
+            : null;
+        if (!mime) {
+          sendJson(res, 404, { error: "Not found" });
+          return true;
+        }
+        const targetDir = join(exportsDir, id, "verifications", `rev-${rev}`);
+        await sendSafeFile(res, targetDir, join(targetDir, fileName), mime);
+        return true;
+      }
+      const beforeCropMatch = /^([^/]+)\/before-crop\/([^/]+)$/.exec(rest);
+      if (beforeCropMatch) {
+        const id = decodeURIComponent(beforeCropMatch[1]);
+        const markId = decodeURIComponent(beforeCropMatch[2]);
+        const meta = await readExportMeta(exportsDir, id);
+        const surface = url.searchParams.get("surface");
+        const crop = meta?.crops?.find(
+          (c) =>
+            c.markId === markId && (!surface || c.surfaceId == null || c.surfaceId === surface),
+        );
+        const targetPath =
+          url.searchParams.get("clean") === "1" && crop?.cleanPath ? crop.cleanPath : crop?.path;
+        if (!targetPath) {
+          sendJson(res, 404, { error: "Crop not found" });
+          return true;
+        }
+        await sendSafeFile(res, join(exportsDir, id, "crops"), targetPath, "image/png");
+        return true;
+      }
+      const id = decodeURIComponent(rest);
+      const meta = await readExportMeta(exportsDir, id);
+      if (!meta) {
+        sendJson(res, 404, { error: "Export not found" });
+        return true;
+      }
+      const prompt = await readFile(join(exportsDir, id, "prompt.md"), "utf8").catch(() => "");
+      sendJson(res, 200, { meta, prompt });
+      return true;
     }
-    const items = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const meta = await readExportMeta(entry.name);
-      if (meta) items.push(meta);
+
+    if (method === "POST" && path === "/api/agent/exports") {
+      const body = await readJsonBody(req);
+      const prompt = typeof body.prompt === "string" ? body.prompt : "";
+      if (!prompt.trim()) {
+        sendJson(res, 400, { error: "prompt is required" });
+        return true;
+      }
+      const bindingId =
+        typeof body.bindingId === "string" && body.bindingId.trim() ? body.bindingId.trim() : null;
+      const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null;
+      const binding = bindingId ? registryStore.getBinding(bindingId) : null;
+      if (bindingId && !binding) {
+        sendJson(res, 404, { error: "指定された Agent 紐付けが見つかりません。" });
+        return true;
+      }
+      const targetAgent = agentId
+        ? agents.get(agentId)
+        : binding
+          ? findLiveTuiForBinding(binding)
+          : null;
+      if (agentId && !binding && !targetAgent) {
+        sendJson(res, 409, { error: "接続中の Agent が見つかりません。再接続してください。" });
+        return true;
+      }
+
+      const id = shortExportId();
+      const { meta, promptPath, imagePath } = await saveExportArtifacts({
+        exportsDir,
+        id,
+        prompt,
+        body,
+        req,
+        targetAgent:
+          targetAgent ??
+          (binding ? { id: binding.id, name: binding.label || binding.agentKind } : null),
+        nextExportSeq,
+      });
+
+      const instruction = makeDispatchInstruction(id);
+      let dispatched = false;
+      let queued = false;
+      let route = null;
+      let job = null;
+
+      if (binding && body.dispatch !== false) {
+        const pageUrls = Array.isArray(body.pageUrls)
+          ? body.pageUrls.filter((u) => typeof u === "string" && u.trim())
+          : [];
+        const idempotencyKey =
+          typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+            ? body.idempotencyKey.trim()
+            : id;
+        const { job: created, deduplicated } = registryStore.enqueueJob({
+          idempotencyKey,
+          exportId: id,
+          boardKey: meta.boardKey,
+          project: meta.project,
+          targetKey: binding.targetKey,
+          routingKey: routingKeyForBinding(binding),
+          bindingId: binding.id,
+          agentInstanceId: binding.agentInstanceId,
+          agentKind: binding.agentKind,
+          label: binding.label,
+          cwd: binding.cwd,
+          pageUrls,
+          markIds: meta.markIds,
+          instruction,
+        });
+        job = deduplicated ? created : dispatcher.dispatchJob(created);
+        dispatched = job.status === "pushed_to_tui" || job.status === "running";
+        queued = job.status === "queued";
+        route = job.route ?? null;
+      } else if (targetAgent && body.dispatch !== false) {
+        dispatched = writeSse(targetAgent.res, "dispatch", {
+          exportId: id,
+          project: meta.project,
+          workspaceUrl: meta.workspaceUrl,
+          instruction,
+          promptPath,
+          imagePath,
+        });
+        if (!dispatched) {
+          clearInterval(targetAgent.timer);
+          agents.delete(targetAgent.id);
+          broadcastAgents();
+          sendJson(res, 409, {
+            error: "Agent との接続が切れていました。TUI を確認して再接続してください。",
+            id,
+          });
+          return true;
+        }
+        targetAgent.busy = true;
+        targetAgent.lastExportId = id;
+        route = "tui-push";
+        broadcastAgents();
+      }
+
+      sendJson(res, 200, {
+        id,
+        exportSeq: meta.exportSeq,
+        dispatched,
+        queued,
+        route,
+        job,
+        binding,
+        agent: targetAgent ? serializeAgent(targetAgent) : null,
+        instruction,
+        promptPath,
+        imagePath,
+      });
+      return true;
     }
-    items.sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
-    return items;
+
+    return false;
   }
 
-  function openSse(res) {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    if (typeof res.flushHeaders === "function") res.flushHeaders();
-  }
-
-  async function sendSafeFile(res, baseDir, filePath, contentType) {
-    const resolvedBase = resolve(baseDir);
-    const resolvedTarget = resolve(filePath);
-    if (!resolvedTarget.startsWith(resolvedBase + sep)) {
-      sendJson(res, 403, { error: "Forbidden path" });
+  async function handleAgentLinksRoute(url, req, res) {
+    if (!isAllowedBrowserGet(req)) {
+      sendJson(res, 403, { error: "Forbidden cross-site request" });
       return;
     }
-    const info = await stat(resolvedTarget).catch(() => null);
-    if (!info || !info.isFile()) {
-      sendJson(res, 404, { error: "Not found" });
+    const rawTarget = url.searchParams.get("url") ?? "";
+    const engine = url.searchParams.get("engine") ?? "auto";
+    let target;
+    try {
+      target = new URL(rawTarget);
+    } catch {
+      sendJson(res, 400, { error: "Invalid url" });
       return;
     }
-    const data = await readFile(resolvedTarget);
-    res.statusCode = 200;
-    res.setHeader("Content-Type", contentType);
-    res.setHeader("Cache-Control", "no-cache");
-    res.end(data);
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      sendJson(res, 400, { error: "Only http(s) URLs are supported" });
+      return;
+    }
+    const cacheKey = `${engine}::${target.origin}${target.pathname}${target.search}`;
+    const cached = linkCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 60_000) {
+      sendJson(res, 200, { url: cached.url, links: cached.links });
+      return;
+    }
+    if (engine === "playwright") {
+      const crawled = await pwWorker.crawl({
+        url: target.origin + target.pathname + target.search,
+        maxPages: 1,
+        maxDepth: 0,
+        captureSnapshots: false,
+      });
+      const first = crawled.pages[0];
+      const finalUrl = first?.url || target.href;
+      const links = first?.links || [];
+      linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
+      sendJson(res, 200, { url: finalUrl, links, engine: "playwright" });
+      return;
+    }
+    const response = await fetch(target.origin + target.pathname + target.search, {
+      redirect: "follow",
+      headers: {
+        "user-agent": "Mozilla/5.0 (compatible; ScopeWireframe/1.0)",
+        accept: "text/html,application/xhtml+xml",
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      sendJson(res, 502, { error: `HTTP ${response.status}` });
+      return;
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("html")) {
+      sendJson(res, 200, { url: response.url || target.href, links: [] });
+      return;
+    }
+    const html = await response.text();
+    const finalUrl = response.url || target.href;
+    let links = extractSameOriginLinks(html, finalUrl);
+    if (!links.length && url.searchParams.get("fallback") === "pw") {
+      try {
+        const crawled = await pwWorker.crawl({
+          url: finalUrl,
+          maxPages: 1,
+          maxDepth: 0,
+          captureSnapshots: false,
+        });
+        links = crawled.pages[0]?.links || [];
+      } catch {
+        /* Keep empty links if Playwright is unavailable. */
+      }
+    }
+    linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
+    sendJson(res, 200, { url: finalUrl, links });
+  }
+
+  async function handleAgentRoute(method, path, url, req, res) {
+    if (method === "GET" && path === "/api/agent/agents") {
+      sendJson(res, 200, { agents: serializeAgents() });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/bindings") {
+      const bindings = registryStore.listBindings();
+      const boardKey = url.searchParams.get("boardKey") ?? "";
+      const rawUrl = url.searchParams.get("url") ?? "";
+      const resolved =
+        boardKey || rawUrl
+          ? resolveBindingForContext(bindings, {
+              boardKey,
+              pageUrls: rawUrl ? [rawUrl] : [],
+            })
+          : undefined;
+      sendJson(res, 200, resolved ? { bindings, resolved } : { bindings });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/agent/bindings") {
+      const body = await readJsonBody(req);
+      const { binding, bindings } = registryStore.upsertBinding(body, requestOrigin(req));
+      const liveTui = findLiveTuiForBinding(binding);
+      let finalBinding = binding;
+      let finalBindings = bindings;
+      if (liveTui && binding.presence !== "online") {
+        const linked = registryStore.linkTuiSession({
+          tuiId: liveTui.id,
+          bindingId: binding.id,
+          cwd: liveTui.cwd,
+          agentKind: liveTui.agentKind || liveTui.name,
+        });
+        if (linked.matched.length) {
+          finalBinding = linked.matched[0];
+          finalBindings = linked.bindings;
+        }
+      }
+      dispatcher.pumpForBinding(finalBinding);
+      broadcastBindings();
+      sendJson(res, 200, { ok: true, binding: finalBinding, bindings: finalBindings });
+      return true;
+    }
+
+    if ((method === "PATCH" || method === "DELETE") && path.startsWith("/api/agent/bindings/")) {
+      const id = decodeURIComponent(path.slice("/api/agent/bindings/".length));
+      if (!id) {
+        sendJson(res, 400, { error: "binding id is required" });
+        return true;
+      }
+      if (method === "DELETE") {
+        const deleted = registryStore.deleteBinding(id);
+        if (!deleted) {
+          sendJson(res, 404, { error: `Binding not found: ${id}` });
+          return true;
+        }
+        broadcastBindings();
+        sendJson(res, 200, { ok: true, bindings: deleted.bindings });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const updated = registryStore.updateBinding(id, body, requestOrigin(req));
+      if (!updated) {
+        sendJson(res, 404, { error: `Binding not found: ${id}` });
+        return true;
+      }
+      dispatcher.pumpForBinding(updated.binding);
+      broadcastBindings();
+      sendJson(res, 200, { ok: true, binding: updated.binding, bindings: updated.bindings });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/agent/heartbeat") {
+      const body = await readJsonBody(req);
+      const result = registryStore.heartbeat({
+        bindingId: typeof body.bindingId === "string" ? body.bindingId.trim() : undefined,
+        agentInstanceId:
+          typeof body.agentInstanceId === "string" ? body.agentInstanceId.trim() : undefined,
+        tuiId: typeof body.tuiId === "string" ? body.tuiId.trim() : undefined,
+        presence: body.presence === "offline" ? "offline" : "online",
+        heartbeatTtlMs: typeof body.heartbeatTtlMs === "number" ? body.heartbeatTtlMs : undefined,
+      });
+      if (!result.matched.length) {
+        sendJson(res, 404, { error: "該当する登録済み Agent が見つかりません。" });
+        return true;
+      }
+      for (const b of result.matched) dispatcher.pumpForBinding(b);
+      broadcastBindings();
+      sendJson(res, 200, { ok: true, matched: result.matched, bindings: result.bindings });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/jobs") {
+      const boardKey = url.searchParams.get("boardKey") || undefined;
+      const bindingId = url.searchParams.get("bindingId") || undefined;
+      const status = url.searchParams.get("status") || undefined;
+      sendJson(res, 200, { jobs: registryStore.listJobs({ boardKey, bindingId, status }) });
+      return true;
+    }
+
+    if (method === "POST" && path.startsWith("/api/agent/jobs/")) {
+      const rest = path.slice("/api/agent/jobs/".length);
+      const match = /^([^/]+)\/(retry|cancel)$/.exec(rest);
+      if (!match) {
+        sendJson(res, 404, { error: "Not found" });
+        return true;
+      }
+      const jobId = decodeURIComponent(match[1]);
+      const action = match[2];
+      const result =
+        action === "retry" ? dispatcher.retryJob(jobId) : dispatcher.cancelRunningJob(jobId);
+      if (!result) {
+        sendJson(res, 404, { error: `Job not found: ${jobId}` });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, job: result.job, jobs: registryStore.listJobs() });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/links") {
+      await handleAgentLinksRoute(url, req, res);
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/events") {
+      openSse(res);
+      const boardKey = url.searchParams.get("boardKey") ?? "";
+      const timer = setInterval(() => {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          clearInterval(timer);
+        }
+      }, KEEPALIVE_MS);
+      const client = { res, boardKey, timer };
+      browsers.add(client);
+      writeSse(res, "agents", { agents: serializeAgents() });
+      req.on("close", () => {
+        clearInterval(timer);
+        browsers.delete(client);
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/tui/stream") {
+      openSse(res);
+      const id = randomUUID();
+      const name = (url.searchParams.get("name") || "agent").slice(0, 60);
+      const command = (url.searchParams.get("command") || name).slice(0, 200);
+      const cwd = (url.searchParams.get("cwd") || "").slice(0, 500);
+      const label = (url.searchParams.get("label") || "").slice(0, 120);
+      const pid = Number(url.searchParams.get("pid")) || null;
+      const boardKey = url.searchParams.get("boardKey") || null;
+      const bindingId = url.searchParams.get("bindingId") || null;
+      const agentKind = inferAgentKind(url.searchParams.get("agentKind") || name);
+      const agentInstanceId = (url.searchParams.get("agentInstanceId") || "").slice(0, 80);
+      const heartbeatTtlMs = Number(url.searchParams.get("heartbeatTtlMs")) || undefined;
+
+      if (boardKey) {
+        for (const existing of agents.values()) {
+          if (existing.boundBoardKey === boardKey) existing.boundBoardKey = null;
+        }
+      }
+
+      const timer = setInterval(() => {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          clearInterval(timer);
+        }
+      }, KEEPALIVE_MS);
+
+      const agent = {
+        id,
+        name,
+        agentKind,
+        command,
+        cwd,
+        label,
+        pid,
+        connectedAt: new Date().toISOString(),
+        boundBoardKey: boardKey,
+        boundSource: boardKey ? "Manual" : "None",
+        autoBindEligible: !boardKey,
+        busy: false,
+        lastExportId: null,
+        res,
+        timer,
+      };
+      agents.set(id, agent);
+      writeSse(res, "registered", { id, agent: serializeAgent(agent) });
+      reconcileAutoBind();
+      broadcastAgents();
+
+      const linked = registryStore.linkTuiSession({
+        tuiId: id,
+        bindingId: bindingId || undefined,
+        cwd,
+        agentKind: agentKind || name,
+        agentInstanceId: agentInstanceId || undefined,
+        heartbeatTtlMs,
+      });
+      if (linked.matched.length) {
+        broadcastBindings();
+        // Drain any already pushed_to_tui backlog and pump queued jobs for newly online bindings.
+        for (const b of linked.matched) {
+          const pushedBacklog = registryStore
+            .listJobs({ bindingId: b.id, status: "pushed_to_tui" })
+            .reverse();
+          for (const pendingJob of pushedBacklog) {
+            pushJobToTui(agent, pendingJob, b);
+          }
+          dispatcher.pumpForBinding(b);
+        }
+      }
+
+      req.on("close", () => {
+        clearInterval(timer);
+        if (agents.get(id) === agent) {
+          agents.delete(id);
+          broadcastAgents();
+        }
+        const unlinked = registryStore.unlinkTuiSession(id);
+        if (unlinked.demoted.length) {
+          broadcastBindings();
+        }
+      });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/agent/bind") {
+      const body = await readJsonBody(req);
+      const boardKey = typeof body.boardKey === "string" ? body.boardKey : "";
+      const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null;
+      const auto = body.auto === true;
+      if (!boardKey) {
+        sendJson(res, 400, { error: "boardKey is required" });
+        return true;
+      }
+      if (agentId && !agents.has(agentId)) {
+        sendJson(res, 404, { error: "選択した Agent はすでに切断されています。" });
+        return true;
+      }
+      if (auto && agentId) {
+        const bound = autoFallbackBind(boardKey, agentId);
+        sendJson(
+          res,
+          200,
+          bound
+            ? { ok: true, agents: serializeAgents() }
+            : { ok: true, skipped: true, agents: serializeAgents() },
+        );
+        return true;
+      }
+      manualBind(boardKey, agentId);
+      sendJson(res, 200, { ok: true, agents: serializeAgents() });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/agent/status") {
+      const boardKey = url.searchParams.get("boardKey") ?? "";
+      const all = await readUpdates();
+      const updates = boardKey ? all.filter((u) => !u.boardKey || u.boardKey === boardKey) : all;
+      sendJson(res, 200, { agents: serializeAgents(), updates });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/agent/status") {
+      const body = await readJsonBody(req);
+      const status = typeof body.status === "string" ? body.status : "";
+      if (!VALID_STATUS.has(status)) {
+        sendJson(res, 400, { error: 'status must be "doing" or "done"' });
+        return true;
+      }
+      const exportId = typeof body.exportId === "string" ? body.exportId : "";
+      const meta = exportId ? await readExportMeta(exportsDir, exportId) : null;
+      const boardKey = (typeof body.boardKey === "string" && body.boardKey) || meta?.boardKey || "";
+      const markIds = Array.isArray(body.markIds)
+        ? body.markIds.filter((x) => typeof x === "string" && x.trim())
+        : (meta?.markIds ?? []);
+      if (!markIds.length) {
+        sendJson(res, 400, { error: "markIds (or valid exportId) are required" });
+        return true;
+      }
+
+      const update = {
+        id: typeof body.id === "string" && body.id ? body.id : randomUUID(),
+        exportId: exportId || null,
+        boardKey,
+        markIds,
+        status,
+        resolution: typeof body.resolution === "string" ? body.resolution : undefined,
+        at: typeof body.at === "string" && body.at ? body.at : new Date().toISOString(),
+      };
+      await recordUpdate(update);
+      broadcastStatus(update);
+
+      if (status === "done" && exportId && meta?.recipes?.length && body.autoVerify !== false) {
+        if (body.reuseVerification === true && meta.latestVerification) {
+          broadcastVerified(boardKey, meta.latestVerification);
+        } else {
+          // Always capture a fresh After screenshot on completion so later edits are never masked by stale verification.
+          void pwWorker
+            .verify({
+              exportDir: join(exportsDir, exportId),
+              meta,
+              markIds,
+            })
+            .then((report) => {
+              broadcastVerified(boardKey, report);
+            })
+            .catch(() => {
+              /* Auto-verify is best-effort when Playwright is unavailable. */
+            });
+        }
+      }
+
+      if (exportId) {
+        if (status === "doing") {
+          dispatcher.onExportDoing(exportId);
+        } else if (status === "done") {
+          dispatcher.onExportDone(exportId, update.resolution);
+        }
+        let changed = false;
+        for (const agent of agents.values()) {
+          if (agent.lastExportId === exportId) {
+            const nextBusy = status === "doing";
+            if (agent.busy !== nextBusy) {
+              agent.busy = nextBusy;
+              changed = true;
+            }
+          }
+        }
+        if (changed) broadcastAgents();
+      }
+
+      sendJson(res, 200, { ok: true, update });
+      return true;
+    }
+
+    return false;
   }
 
   async function middleware(req, res, next) {
@@ -628,715 +1304,15 @@ export function createAgentBridge(options = {}) {
     }
 
     try {
-      if (method === "GET" && path === "/api/pw/status") {
-        sendJson(res, 200, pwWorker.status());
-        return;
+      if (path.startsWith("/api/pw")) {
+        if (await handlePwRoute(method, path, req, res)) return;
+      } else if (path.startsWith("/api/board")) {
+        if (await handleBoardRoute(method, path, req, res)) return;
+      } else if (path.startsWith("/api/agent/exports")) {
+        if (await handleExportsRoute(method, path, url, req, res)) return;
+      } else if (path.startsWith("/api/agent")) {
+        if (await handleAgentRoute(method, path, url, req, res)) return;
       }
-
-      if (method === "POST" && path === "/api/pw/capture") {
-        const body = await readJsonBody(req);
-        if (typeof body.url !== "string" || !body.url.trim()) {
-          sendJson(res, 400, { error: "url is required" });
-          return;
-        }
-        const captured = await pwWorker.capture({
-          url: body.url.trim(),
-          viewport: body.viewport,
-          scroll: body.scroll,
-          fullPage: body.fullPage === true,
-          colorScheme: body.colorScheme,
-          waitMs: body.waitMs,
-          steps: body.steps,
-        });
-        sendJson(res, 200, captured);
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/snapshot") {
-        const body = await readJsonBody(req);
-        if (typeof body.url !== "string" || !body.url.trim()) {
-          sendJson(res, 400, { error: "url is required" });
-          return;
-        }
-        const snap = await pwWorker.snapshot({
-          url: body.url.trim(),
-          viewport: body.viewport,
-          scroll: body.scroll,
-          colorScheme: body.colorScheme,
-          waitMs: body.waitMs,
-          steps: body.steps,
-        });
-        void pruneSnapshotsNow([snap.meta?.id]).catch(() => {});
-        sendJson(res, 200, snap);
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/snapshots/prune") {
-        const body = await readJsonBody(req);
-        const keep = Array.isArray(body.keepIds) ? body.keepIds : [];
-        const result = await pruneSnapshotsNow(keep);
-        sendJson(res, 200, { ok: true, ...result });
-        return;
-      }
-
-      if (method === "DELETE" && path.startsWith("/api/pw/snapshots/")) {
-        const snapId = decodeURIComponent(path.slice("/api/pw/snapshots/".length));
-        if (!VALID_ID.test(snapId)) {
-          sendJson(res, 400, { error: "Invalid snapshot id" });
-          return;
-        }
-        if ((await collectReferencedSnapshotIds()).has(snapId)) {
-          sendJson(res, 409, { error: "ボードまたは取り消し履歴で使用中の静止画です。" });
-          return;
-        }
-        const deleted = await pwWorker.deleteSnapshot(snapId);
-        sendJson(res, 200, { ok: deleted, id: snapId });
-        return;
-      }
-
-      if (method === "GET" && path.startsWith("/api/pw/snapshots/")) {
-        const parts = path.slice("/api/pw/snapshots/".length).split("/");
-        if (parts.length !== 2 || !VALID_ID.test(parts[0])) {
-          sendJson(res, 400, { error: "Invalid snapshot path" });
-          return;
-        }
-        const [snapId, fileName] = parts;
-        const mime =
-          fileName === "image.png"
-            ? "image/png"
-            : fileName === "dom-map.json" ||
-                fileName === "diagnostics.json" ||
-                fileName === "meta.json"
-              ? "application/json; charset=utf-8"
-              : null;
-        if (!mime) {
-          sendJson(res, 404, { error: "Not found" });
-          return;
-        }
-        await sendSafeFile(
-          res,
-          pwWorker.snapshotsDir,
-          join(pwWorker.snapshotsDir, snapId, fileName),
-          mime,
-        );
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/matrix") {
-        const body = await readJsonBody(req);
-        if (typeof body.url !== "string" || !body.url.trim()) {
-          sendJson(res, 400, { error: "url is required" });
-          return;
-        }
-        const result = await pwWorker.matrix({
-          url: body.url.trim(),
-          profiles: body.profiles,
-          waitMs: body.waitMs,
-        });
-        void pruneSnapshotsNow(result.items.map((it) => it.snapshot?.id)).catch(() => {});
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/crawl") {
-        const body = await readJsonBody(req);
-        if (typeof body.url !== "string" || !body.url.trim()) {
-          sendJson(res, 400, { error: "url is required" });
-          return;
-        }
-        const result = await pwWorker.crawl({
-          url: body.url.trim(),
-          maxPages: body.maxPages,
-          maxDepth: body.maxDepth,
-          viewport: body.viewport,
-          captureSnapshots: body.captureSnapshots !== false,
-          steps: body.steps,
-          waitMs: body.waitMs,
-        });
-        void pruneSnapshotsNow(result.pages.map((p) => p.snapshot?.id)).catch(() => {});
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/auth") {
-        const body = await readJsonBody(req);
-        if (
-          typeof body.url !== "string" ||
-          !body.storageState ||
-          typeof body.storageState !== "object"
-        ) {
-          sendJson(res, 400, { error: "url and storageState are required" });
-          return;
-        }
-        const saved = await pwWorker.saveAuthState(body.url.trim(), body.storageState);
-        sendJson(res, 200, saved);
-        return;
-      }
-
-      if (method === "POST" && path === "/api/pw/verify") {
-        const body = await readJsonBody(req);
-        const exportId = typeof body.exportId === "string" ? body.exportId.trim() : "";
-        const meta = exportId ? await readExportMeta(exportId) : null;
-        if (!meta) {
-          sendJson(res, 404, { error: "Export not found" });
-          return;
-        }
-        const report = await pwWorker.verify({
-          exportDir: join(exportsDir, exportId),
-          meta,
-          markIds: Array.isArray(body.markIds) ? body.markIds : undefined,
-          waitMs: body.waitMs,
-        });
-        broadcastVerified(meta.boardKey || "", report);
-        sendJson(res, 200, { ok: true, report });
-        return;
-      }
-      if (method === "POST" && path === "/api/board/op") {
-        const body = await readJsonBody(req);
-        const profileId =
-          typeof body.profileId === "string" && body.profileId
-            ? body.profileId.slice(0, 80)
-            : "default";
-        const boardKey = typeof body.boardKey === "string" ? body.boardKey : "";
-        const opId = typeof body.opId === "string" ? body.opId : "";
-        const clientId = typeof body.clientId === "string" ? body.clientId : "";
-        const clientSeq = typeof body.clientSeq === "number" ? body.clientSeq : 0;
-        if (!boardKey || !body.op) {
-          sendJson(res, 400, { error: "boardKey and op are required" });
-          return;
-        }
-        let result;
-        try {
-          result = await boardStore.applyOp(profileId, boardKey, opId, body.op, body.seed, {
-            clientId,
-            clientSeq,
-          });
-        } catch (err) {
-          sendJson(res, 500, {
-            error: err instanceof Error ? err.message : "Board persistence failed",
-          });
-          return;
-        }
-        if (!result) {
-          sendJson(res, 404, { error: "Board not initialized" });
-          return;
-        }
-        if (!result.deferred) {
-          broadcastBoardSync(profileId, boardKey, result.rev, result.board, opId);
-        }
-        sendJson(res, 200, {
-          ok: true,
-          rev: result.rev,
-          board: result.board,
-          deferred: !!result.deferred,
-        });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/agents") {
-        sendJson(res, 200, { agents: serializeAgents() });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/links") {
-        if (!isAllowedBrowserGet(req)) {
-          sendJson(res, 403, { error: "Forbidden cross-site request" });
-          return;
-        }
-        const rawTarget = url.searchParams.get("url") ?? "";
-        const engine = url.searchParams.get("engine") ?? "auto";
-        let target;
-        try {
-          target = new URL(rawTarget);
-        } catch {
-          sendJson(res, 400, { error: "Invalid url" });
-          return;
-        }
-        if (target.protocol !== "http:" && target.protocol !== "https:") {
-          sendJson(res, 400, { error: "Only http(s) URLs are supported" });
-          return;
-        }
-        const cacheKey = `${engine}::${target.origin}${target.pathname}${target.search}`;
-        const cached = linkCache.get(cacheKey);
-        if (cached && Date.now() - cached.at < 60_000) {
-          sendJson(res, 200, { url: cached.url, links: cached.links });
-          return;
-        }
-        if (engine === "playwright") {
-          const crawled = await pwWorker.crawl({
-            url: target.origin + target.pathname + target.search,
-            maxPages: 1,
-            maxDepth: 0,
-            captureSnapshots: false,
-          });
-          const first = crawled.pages[0];
-          const finalUrl = first?.url || target.href;
-          const links = first?.links || [];
-          linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
-          sendJson(res, 200, { url: finalUrl, links, engine: "playwright" });
-          return;
-        }
-        const response = await fetch(target.origin + target.pathname + target.search, {
-          redirect: "follow",
-          headers: {
-            "user-agent": "Mozilla/5.0 (compatible; ScopeWireframe/1.0)",
-            accept: "text/html,application/xhtml+xml",
-          },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!response.ok) {
-          sendJson(res, 502, { error: `HTTP ${response.status}` });
-          return;
-        }
-        const contentType = response.headers.get("content-type") ?? "";
-        if (!contentType.includes("html")) {
-          sendJson(res, 200, { url: response.url || target.href, links: [] });
-          return;
-        }
-        const html = await response.text();
-        const finalUrl = response.url || target.href;
-        let links = extractSameOriginLinks(html, finalUrl);
-        if (!links.length && url.searchParams.get("fallback") === "pw") {
-          try {
-            const crawled = await pwWorker.crawl({
-              url: finalUrl,
-              maxPages: 1,
-              maxDepth: 0,
-              captureSnapshots: false,
-            });
-            links = crawled.pages[0]?.links || [];
-          } catch {
-            /* Keep empty links if Playwright is unavailable. */
-          }
-        }
-        linkCache.set(cacheKey, { at: Date.now(), url: finalUrl, links });
-        sendJson(res, 200, { url: finalUrl, links });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/events") {
-        openSse(res);
-        const boardKey = url.searchParams.get("boardKey") ?? "";
-        const timer = setInterval(() => {
-          try {
-            res.write(": ping\n\n");
-          } catch {
-            clearInterval(timer);
-          }
-        }, KEEPALIVE_MS);
-        const client = { res, boardKey, timer };
-        browsers.add(client);
-        writeSse(res, "agents", { agents: serializeAgents() });
-        req.on("close", () => {
-          clearInterval(timer);
-          browsers.delete(client);
-        });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/tui/stream") {
-        openSse(res);
-        const id = randomUUID();
-        const name = (url.searchParams.get("name") || "agent").slice(0, 60);
-        const command = (url.searchParams.get("command") || name).slice(0, 200);
-        const cwd = (url.searchParams.get("cwd") || "").slice(0, 500);
-        const label = (url.searchParams.get("label") || "").slice(0, 120);
-        const pid = Number(url.searchParams.get("pid")) || null;
-        const boardKey = url.searchParams.get("boardKey") || null;
-
-        if (boardKey) {
-          for (const existing of agents.values()) {
-            if (existing.boundBoardKey === boardKey) existing.boundBoardKey = null;
-          }
-        }
-
-        const timer = setInterval(() => {
-          try {
-            res.write(": ping\n\n");
-          } catch {
-            clearInterval(timer);
-          }
-        }, KEEPALIVE_MS);
-
-        const agent = {
-          id,
-          name,
-          command,
-          cwd,
-          label,
-          pid,
-          connectedAt: new Date().toISOString(),
-          boundBoardKey: boardKey,
-          boundSource: boardKey ? "Manual" : "None",
-          autoBindEligible: !boardKey,
-          busy: false,
-          lastExportId: null,
-          res,
-          timer,
-        };
-        agents.set(id, agent);
-        writeSse(res, "registered", { id, agent: serializeAgent(agent) });
-        reconcileAutoBind();
-        broadcastAgents();
-
-        req.on("close", () => {
-          clearInterval(timer);
-          if (agents.get(id) === agent) {
-            agents.delete(id);
-            broadcastAgents();
-          }
-        });
-        return;
-      }
-
-      if (method === "POST" && path === "/api/agent/bind") {
-        const body = await readJsonBody(req);
-        const boardKey = typeof body.boardKey === "string" ? body.boardKey : "";
-        const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null;
-        const auto = body.auto === true;
-        if (!boardKey) {
-          sendJson(res, 400, { error: "boardKey is required" });
-          return;
-        }
-        if (agentId && !agents.has(agentId)) {
-          sendJson(res, 404, { error: "選択した Agent はすでに切断されています。" });
-          return;
-        }
-        if (auto && agentId) {
-          const target = agents.get(agentId);
-          const boardAlreadyBound = [...agents.values()].some((a) => a.boundBoardKey === boardKey);
-          if (boardAlreadyBound || target.boundBoardKey !== null || !target.autoBindEligible) {
-            sendJson(res, 200, { ok: true, skipped: true, agents: serializeAgents() });
-            return;
-          }
-          target.boundBoardKey = boardKey;
-          target.boundSource = "AutoFallback";
-          target.autoBindEligible = false;
-          broadcastAgents();
-          sendJson(res, 200, { ok: true, agents: serializeAgents() });
-          return;
-        }
-        manualBind(boardKey, agentId);
-        sendJson(res, 200, { ok: true, agents: serializeAgents() });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/exports") {
-        sendJson(res, 200, { exports: await listExports() });
-        return;
-      }
-
-      if (method === "GET" && path.startsWith("/api/agent/exports/")) {
-        const rest = path.slice("/api/agent/exports/".length);
-        const afterMatch = /^([^/]+)\/after\/(\d+)\/([^/]+)$/.exec(rest);
-        if (afterMatch) {
-          const [, rawId, rev, rawFile] = afterMatch;
-          const id = decodeURIComponent(rawId);
-          const fileName = decodeURIComponent(rawFile);
-          if (!VALID_ID.test(id)) {
-            sendJson(res, 400, { error: "Invalid export id" });
-            return;
-          }
-          const mime = fileName.endsWith(".png")
-            ? "image/png"
-            : fileName.endsWith(".json")
-              ? "application/json; charset=utf-8"
-              : null;
-          if (!mime) {
-            sendJson(res, 404, { error: "Not found" });
-            return;
-          }
-          const targetDir = join(exportsDir, id, "verifications", `rev-${rev}`);
-          await sendSafeFile(res, targetDir, join(targetDir, fileName), mime);
-          return;
-        }
-        const beforeCropMatch = /^([^/]+)\/before-crop\/([^/]+)$/.exec(rest);
-        if (beforeCropMatch) {
-          const id = decodeURIComponent(beforeCropMatch[1]);
-          const markId = decodeURIComponent(beforeCropMatch[2]);
-          const meta = await readExportMeta(id);
-          const surface = url.searchParams.get("surface");
-          const crop = meta?.crops?.find(
-            (c) =>
-              c.markId === markId && (!surface || c.surfaceId == null || c.surfaceId === surface),
-          );
-          const targetPath =
-            url.searchParams.get("clean") === "1" && crop?.cleanPath ? crop.cleanPath : crop?.path;
-          if (!targetPath) {
-            sendJson(res, 404, { error: "Crop not found" });
-            return;
-          }
-          await sendSafeFile(res, join(exportsDir, id, "crops"), targetPath, "image/png");
-          return;
-        }
-        const id = decodeURIComponent(rest);
-        const meta = await readExportMeta(id);
-        if (!meta) {
-          sendJson(res, 404, { error: "Export not found" });
-          return;
-        }
-        const prompt = await readFile(join(exportsDir, id, "prompt.md"), "utf8").catch(() => "");
-        sendJson(res, 200, { meta, prompt });
-        return;
-      }
-
-      if (method === "POST" && path === "/api/agent/exports") {
-        const body = await readJsonBody(req);
-        const prompt = typeof body.prompt === "string" ? body.prompt : "";
-        if (!prompt.trim()) {
-          sendJson(res, 400, { error: "prompt is required" });
-          return;
-        }
-        const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : null;
-        const targetAgent = agentId ? agents.get(agentId) : null;
-        if (agentId && !targetAgent) {
-          sendJson(res, 409, { error: "接続中の Agent が見つかりません。再接続してください。" });
-          return;
-        }
-
-        const id = shortExportId();
-        const dir = join(exportsDir, id);
-        await mkdir(dir, { recursive: true });
-        const promptPath = join(dir, "prompt.md");
-        await writeFile(promptPath, prompt, "utf8");
-
-        let hasImage = false;
-        let imagePath = null;
-        if (typeof body.imageBase64 === "string" && body.imageBase64) {
-          const base64 = body.imageBase64.replace(/^data:image\/[a-z+.-]+;base64,/i, "");
-          imagePath = join(dir, "image.png");
-          await writeFile(imagePath, Buffer.from(base64, "base64"));
-          hasImage = true;
-        }
-
-        const savedImages = [];
-        if (Array.isArray(body.images) && body.images.length) {
-          const imagesDir = join(dir, "images");
-          await mkdir(imagesDir, { recursive: true });
-          for (const [idx, item] of body.images.entries()) {
-            if (!item || typeof item.data !== "string" || !item.data) continue;
-            const mimeType = item.mimeType === "image/png" ? "image/png" : "image/jpeg";
-            const ext = mimeType === "image/png" ? "png" : "jpg";
-            const safeId =
-              String(item.id || idx)
-                .replace(/[^a-z0-9_-]/gi, "-")
-                .slice(0, 40) || String(idx);
-            const file = join(imagesDir, `${idx}-${safeId}.${ext}`);
-            await writeFile(
-              file,
-              Buffer.from(item.data.replace(/^data:image\/[a-z+.-]+;base64,/i, ""), "base64"),
-            );
-            savedImages.push({
-              id: String(item.id || safeId),
-              label: typeof item.label === "string" ? item.label : safeId,
-              mimeType,
-              width: typeof item.width === "number" ? item.width : null,
-              height: typeof item.height === "number" ? item.height : null,
-              hasMarks: Boolean(item.hasMarks),
-              path: file,
-            });
-            hasImage = true;
-          }
-        }
-
-        const savedCrops = [];
-        if (Array.isArray(body.crops) && body.crops.length) {
-          const cropsDir = join(dir, "crops");
-          await mkdir(cropsDir, { recursive: true });
-          for (const [idx, item] of body.crops.entries()) {
-            if (!item || typeof item.markId !== "string" || typeof item.data !== "string") continue;
-            const safeMark =
-              item.markId.replace(/[^a-z0-9_-]/gi, "-").slice(0, 64) || `mark-${idx}`;
-            const file = join(cropsDir, `${idx}-${safeMark}.png`);
-            await writeFile(
-              file,
-              Buffer.from(item.data.replace(/^data:image\/[a-z+.-]+;base64,/i, ""), "base64"),
-            );
-            let cleanPath = null;
-            if (typeof item.cleanData === "string" && item.cleanData) {
-              cleanPath = join(cropsDir, `clean-${idx}-${safeMark}.png`);
-              await writeFile(
-                cleanPath,
-                Buffer.from(
-                  item.cleanData.replace(/^data:image\/[a-z+.-]+;base64,/i, ""),
-                  "base64",
-                ),
-              );
-            }
-            savedCrops.push({
-              surfaceId: typeof item.surfaceId === "string" ? item.surfaceId : undefined,
-              markId: item.markId,
-              markNum: typeof item.markNum === "number" ? item.markNum : null,
-              label: typeof item.label === "string" ? item.label : "",
-              mimeType: "image/png",
-              width: typeof item.width === "number" ? item.width : null,
-              height: typeof item.height === "number" ? item.height : null,
-              path: file,
-              cleanPath,
-            });
-          }
-        }
-
-        const marks = Array.isArray(body.marks)
-          ? body.marks
-              .filter((m) => m && typeof m.id === "string")
-              .map((m) => ({
-                id: m.id,
-                num: typeof m.num === "number" ? m.num : null,
-                body: typeof m.body === "string" ? m.body : "",
-              }))
-          : [];
-
-        const recipes = Array.isArray(body.recipes)
-          ? body.recipes.filter((r) => r && typeof r.url === "string")
-          : [];
-        const markDetails = Array.isArray(body.markDetails)
-          ? body.markDetails.filter((m) => m && typeof m.id === "string")
-          : [];
-        const diagnostics = Array.isArray(body.diagnostics) ? body.diagnostics : [];
-
-        const exportSeq = nextExportSeq();
-        const meta = {
-          id,
-          exportSeq,
-          createdAt: new Date().toISOString(),
-          origin: requestOrigin(req),
-          boardKey: typeof body.boardKey === "string" ? body.boardKey : "",
-          workspaceUrl: typeof body.workspaceUrl === "string" ? body.workspaceUrl : "",
-          project: typeof body.project === "string" ? body.project : "",
-          preferred: typeof body.preferred === "string" ? body.preferred : null,
-          markIds: marks.map((m) => m.id),
-          marks,
-          markDetails,
-          recipes,
-          diagnostics,
-          agentId: targetAgent ? targetAgent.id : null,
-          agentName: targetAgent ? targetAgent.name : null,
-          hasImage,
-          promptPath,
-          imagePath,
-          images: savedImages,
-          crops: savedCrops,
-          latestVerificationRev: 0,
-          latestVerification: null,
-        };
-        await writeFile(join(dir, "meta.json"), JSON.stringify(meta, null, 2), "utf8");
-
-        const instruction = makeDispatchInstruction(id);
-        let dispatched = false;
-        if (targetAgent) {
-          dispatched = writeSse(targetAgent.res, "dispatch", {
-            exportId: id,
-            project: meta.project,
-            workspaceUrl: meta.workspaceUrl,
-            instruction,
-            promptPath,
-            imagePath,
-          });
-          if (!dispatched) {
-            clearInterval(targetAgent.timer);
-            agents.delete(targetAgent.id);
-            broadcastAgents();
-            sendJson(res, 409, {
-              error: "Agent との接続が切れていました。TUI を確認して再接続してください。",
-              id,
-            });
-            return;
-          }
-          targetAgent.busy = true;
-          targetAgent.lastExportId = id;
-          broadcastAgents();
-        }
-
-        sendJson(res, 200, {
-          id,
-          exportSeq,
-          dispatched,
-          agent: targetAgent ? serializeAgent(targetAgent) : null,
-          instruction,
-          promptPath,
-          imagePath,
-        });
-        return;
-      }
-
-      if (method === "GET" && path === "/api/agent/status") {
-        const boardKey = url.searchParams.get("boardKey") ?? "";
-        const all = await readUpdates();
-        const updates = boardKey ? all.filter((u) => !u.boardKey || u.boardKey === boardKey) : all;
-        sendJson(res, 200, { agents: serializeAgents(), updates });
-        return;
-      }
-
-      if (method === "POST" && path === "/api/agent/status") {
-        const body = await readJsonBody(req);
-        const status = typeof body.status === "string" ? body.status : "";
-        if (!VALID_STATUS.has(status)) {
-          sendJson(res, 400, { error: 'status must be "doing" or "done"' });
-          return;
-        }
-        const exportId = typeof body.exportId === "string" ? body.exportId : "";
-        const meta = exportId ? await readExportMeta(exportId) : null;
-        const boardKey =
-          (typeof body.boardKey === "string" && body.boardKey) || meta?.boardKey || "";
-        const markIds = Array.isArray(body.markIds)
-          ? body.markIds.filter((x) => typeof x === "string" && x.trim())
-          : (meta?.markIds ?? []);
-        if (!markIds.length) {
-          sendJson(res, 400, { error: "markIds (or valid exportId) are required" });
-          return;
-        }
-
-        const update = {
-          id: typeof body.id === "string" && body.id ? body.id : randomUUID(),
-          exportId: exportId || null,
-          boardKey,
-          markIds,
-          status,
-          resolution: typeof body.resolution === "string" ? body.resolution : undefined,
-          at: typeof body.at === "string" && body.at ? body.at : new Date().toISOString(),
-        };
-        await recordUpdate(update);
-        broadcastStatus(update);
-
-        if (status === "done" && exportId && meta?.recipes?.length && body.autoVerify !== false) {
-          if (body.reuseVerification === true && meta.latestVerification) {
-            broadcastVerified(boardKey, meta.latestVerification);
-          } else {
-            // Always capture a fresh After screenshot on completion so later edits are never masked by stale verification.
-            void pwWorker
-              .verify({
-                exportDir: join(exportsDir, exportId),
-                meta,
-                markIds,
-              })
-              .then((report) => {
-                broadcastVerified(boardKey, report);
-              })
-              .catch(() => {
-                /* Auto-verify is best-effort when Playwright is unavailable. */
-              });
-          }
-        }
-
-        if (exportId) {
-          let changed = false;
-          for (const agent of agents.values()) {
-            if (agent.lastExportId === exportId) {
-              const nextBusy = status === "doing";
-              if (agent.busy !== nextBusy) {
-                agent.busy = nextBusy;
-                changed = true;
-              }
-            }
-          }
-          if (changed) broadcastAgents();
-        }
-
-        sendJson(res, 200, { ok: true, update });
-        return;
-      }
-
       sendJson(res, 404, { error: "Not found" });
     } catch (error) {
       const code = typeof error?.status === "number" ? error.status : 500;

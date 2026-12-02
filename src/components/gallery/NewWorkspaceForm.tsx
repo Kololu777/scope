@@ -1,12 +1,13 @@
 import { useReducer, useState } from "react";
 import { ArrowLeft, ImagePlus } from "lucide-react";
 import { validUrl } from "../../lib/model";
+import { buildMatrixProfiles } from "../../../server/pw-profiles.mjs";
+import { formatStepError, PlaywrightAdvancedDetails } from "../common/PlaywrightAdvancedDetails";
 import {
   parseReplaySteps,
   pwCrawlSpa,
   pwCreateSnapshot,
   pwGenerateMatrix,
-  pwSaveAuth,
 } from "../../lib/pwClient";
 import { mergeWorkspaceRoutes, routeLabel } from "../../lib/routes";
 import { normalizeGenre, thumbnail, unclassified, type LocalWorkspace } from "../../lib/workspaces";
@@ -121,6 +122,146 @@ export function NewWorkspace({
   const [authMsg, setAuthMsg] = useState("");
   const isSubmitting = submission.status === "submitting";
   const parsedRoutes = mergeWorkspaceRoutes(url, routesText);
+
+  async function submitWorkspace() {
+    if (isSubmitting) return;
+    if (!name.trim() || !url.trim() || !validUrl(url.trim())) {
+      dispatch({
+        type: "SUBMIT_ERROR",
+        message: "名前とプレビュー URL を入力してください。",
+      });
+      return;
+    }
+    if (captureMode === "live" && routesText.trim() && parsedRoutes.invalid.length) {
+      dispatch({
+        type: "SUBMIT_ERROR",
+        message: "無効なルートがあります: " + parsedRoutes.invalid[0],
+      });
+      return;
+    }
+    dispatch({ type: "SUBMIT_START" });
+    try {
+      const resolvedUrl = new URL(url.trim(), location.href).href;
+      const steps = parseReplaySteps(stepsText);
+      const cover = file ? await thumbnail(file) : undefined;
+      const common = {
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        genre: normalizeGenre(category),
+        createdAt: new Date().toISOString(),
+      };
+      if (captureMode === "snapshot") {
+        const snap = await pwCreateSnapshot({
+          url: resolvedUrl,
+          viewport: { width: 1280, height: 800 },
+          steps: steps.length ? steps : undefined,
+        });
+        const workspace: LocalWorkspace = {
+          ...common,
+          description: description.trim(),
+          url: url.trim(),
+          snapshot: snap.meta,
+          cover: cover ?? snap.meta.imageUrl,
+        };
+        if (snap.stepErrors?.length) {
+          dispatch({
+            type: "SUBMIT_STEP_WARNING",
+            workspace,
+            details: snap.stepErrors.map((se) => formatStepError(se)),
+          });
+          return;
+        }
+        await onSave(workspace);
+        return;
+      }
+      if (captureMode === "matrix") {
+        const res = await pwGenerateMatrix({
+          url: resolvedUrl,
+          profiles: steps.length ? buildMatrixProfiles({ steps }) : undefined,
+        });
+        const routes = res.items.map((item) => ({
+          name: item.name,
+          url: item.url,
+          snapshot: item.snapshot,
+          colorScheme: item.snapshot.colorScheme,
+        }));
+        const workspace: LocalWorkspace = {
+          ...common,
+          description: description.trim() || "マルチデバイス / Dark 一括比較",
+          url: routes[0]?.url || url.trim(),
+          routes,
+          defaultView: "canvas",
+          cover: cover ?? routes[0]?.snapshot?.imageUrl,
+        };
+        const stepDetails = res.items.flatMap((item) =>
+          (item.stepErrors ?? []).map((se) => formatStepError(se, item.name)),
+        );
+        if (stepDetails.length) {
+          dispatch({ type: "SUBMIT_STEP_WARNING", workspace, details: stepDetails });
+          return;
+        }
+        await onSave(workspace);
+        return;
+      }
+      if (captureMode === "crawl") {
+        const res = await pwCrawlSpa({
+          url: resolvedUrl,
+          maxPages: 6,
+          maxDepth: 1,
+          viewport: { width: 1280, height: 800 },
+          captureSnapshots: true,
+          steps: steps.length ? steps : undefined,
+        });
+        if (!res.pages.length) {
+          dispatch({
+            type: "SUBMIT_ERROR",
+            message: "ページをクロールできませんでした。URL を確認してください。",
+          });
+          return;
+        }
+        const routes = res.pages.map((pg) => ({
+          name: pg.title ? `${pg.title} (${routeLabel(pg.url)})` : routeLabel(pg.url),
+          url: pg.url,
+          snapshot: pg.snapshot ?? undefined,
+        }));
+        const workspace: LocalWorkspace = {
+          ...common,
+          description: description.trim() || `SPA 自動クロール (${routes.length} 画面)`,
+          url: routes[0].url,
+          routes,
+          defaultView: "canvas",
+          cover: cover ?? routes[0]?.snapshot?.imageUrl,
+        };
+        const stepDetails = res.pages.flatMap((pg) =>
+          (pg.stepErrors ?? []).map((se) => formatStepError(se, routeLabel(pg.url))),
+        );
+        if (stepDetails.length) {
+          dispatch({ type: "SUBMIT_STEP_WARNING", workspace, details: stepDetails });
+          return;
+        }
+        await onSave(workspace);
+        return;
+      }
+      const routes = parsedRoutes.items.length ? parsedRoutes.items : undefined;
+      await onSave({
+        ...common,
+        description: description.trim(),
+        url: routes ? routes[0].url : url.trim(),
+        routes,
+        defaultView: routes && routes.length > 1 ? "canvas" : undefined,
+        cover,
+      });
+    } catch (err) {
+      dispatch({
+        type: "SUBMIT_ERROR",
+        message:
+          err instanceof Error
+            ? err.message
+            : "保存できませんでした。画像やブラウザの空き容量を確認してください。",
+      });
+    }
+  }
+
   return (
     <main className="workspace-create">
       <a className="gallery-back" href={onClose}>
@@ -129,198 +270,9 @@ export function NewWorkspace({
       </a>
       <h1>新規ワークスペース</h1>
       <form
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
-          if (isSubmitting) return;
-          if (!name.trim() || !url.trim() || !validUrl(url.trim())) {
-            dispatch({
-              type: "SUBMIT_ERROR",
-              message: "名前とプレビュー URL を入力してください。",
-            });
-            return;
-          }
-          if (captureMode === "live" && routesText.trim() && parsedRoutes.invalid.length) {
-            dispatch({
-              type: "SUBMIT_ERROR",
-              message: "無効なルートがあります: " + parsedRoutes.invalid[0],
-            });
-            return;
-          }
-          dispatch({ type: "SUBMIT_START" });
-          try {
-            const resolvedUrl = new URL(url.trim(), location.href).href;
-            const steps = parseReplaySteps(stepsText);
-            const cover = file ? await thumbnail(file) : undefined;
-            if (captureMode === "snapshot") {
-              const snap = await pwCreateSnapshot({
-                url: resolvedUrl,
-                viewport: { width: 1280, height: 800 },
-                steps: steps.length ? steps : undefined,
-              });
-              const workspace: LocalWorkspace = {
-                id: crypto.randomUUID(),
-                name: name.trim(),
-                description: description.trim(),
-                url: url.trim(),
-                snapshot: snap.meta,
-                genre: normalizeGenre(category),
-                createdAt: new Date().toISOString(),
-                cover: cover ?? snap.meta.imageUrl,
-              };
-              if (snap.stepErrors?.length) {
-                dispatch({
-                  type: "SUBMIT_STEP_WARNING",
-                  workspace,
-                  details: snap.stepErrors.map(
-                    (se) =>
-                      `ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
-                  ),
-                });
-                return;
-              }
-              await onSave(workspace);
-              return;
-            }
-            if (captureMode === "matrix") {
-              const res = await pwGenerateMatrix({
-                url: resolvedUrl,
-                profiles: steps.length
-                  ? [
-                      {
-                        id: "mobile",
-                        name: "Mobile (390×844)",
-                        viewport: { width: 390, height: 844 },
-                        colorScheme: "light",
-                        steps,
-                      },
-                      {
-                        id: "tablet",
-                        name: "Tablet (820×1180)",
-                        viewport: { width: 820, height: 1180 },
-                        colorScheme: "light",
-                        steps,
-                      },
-                      {
-                        id: "desktop",
-                        name: "Desktop (1440×900)",
-                        viewport: { width: 1440, height: 900 },
-                        colorScheme: "light",
-                        steps,
-                      },
-                      {
-                        id: "desktop-dark",
-                        name: "Desktop Dark (1440×900)",
-                        viewport: { width: 1440, height: 900 },
-                        colorScheme: "dark",
-                        steps,
-                      },
-                    ]
-                  : undefined,
-              });
-              const routes = res.items.map((item) => ({
-                name: item.name,
-                url: item.url,
-                snapshot: item.snapshot,
-                colorScheme: item.snapshot.colorScheme,
-              }));
-              const workspace: LocalWorkspace = {
-                id: crypto.randomUUID(),
-                name: name.trim(),
-                description: description.trim() || "マルチデバイス / Dark 一括比較",
-                url: routes[0]?.url || url.trim(),
-                routes,
-                defaultView: "canvas",
-                genre: normalizeGenre(category),
-                createdAt: new Date().toISOString(),
-                cover: cover ?? routes[0]?.snapshot?.imageUrl,
-              };
-              const stepDetails = res.items.flatMap((item) =>
-                (item.stepErrors ?? []).map(
-                  (se) =>
-                    `${item.name} / ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
-                ),
-              );
-              if (stepDetails.length) {
-                dispatch({
-                  type: "SUBMIT_STEP_WARNING",
-                  workspace,
-                  details: stepDetails,
-                });
-                return;
-              }
-              await onSave(workspace);
-              return;
-            }
-            if (captureMode === "crawl") {
-              const res = await pwCrawlSpa({
-                url: resolvedUrl,
-                maxPages: 6,
-                maxDepth: 1,
-                viewport: { width: 1280, height: 800 },
-                captureSnapshots: true,
-                steps: steps.length ? steps : undefined,
-              });
-              if (!res.pages.length) {
-                dispatch({
-                  type: "SUBMIT_ERROR",
-                  message: "ページをクロールできませんでした。URL を確認してください。",
-                });
-                return;
-              }
-              const routes = res.pages.map((pg) => ({
-                name: pg.title ? `${pg.title} (${routeLabel(pg.url)})` : routeLabel(pg.url),
-                url: pg.url,
-                snapshot: pg.snapshot ?? undefined,
-              }));
-              const workspace: LocalWorkspace = {
-                id: crypto.randomUUID(),
-                name: name.trim(),
-                description: description.trim() || `SPA 自動クロール (${routes.length} 画面)`,
-                url: routes[0].url,
-                routes,
-                defaultView: "canvas",
-                genre: normalizeGenre(category),
-                createdAt: new Date().toISOString(),
-                cover: cover ?? routes[0]?.snapshot?.imageUrl,
-              };
-              const stepDetails = res.pages.flatMap((pg) =>
-                (pg.stepErrors ?? []).map(
-                  (se) =>
-                    `${routeLabel(pg.url)} / ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
-                ),
-              );
-              if (stepDetails.length) {
-                dispatch({
-                  type: "SUBMIT_STEP_WARNING",
-                  workspace,
-                  details: stepDetails,
-                });
-                return;
-              }
-              await onSave(workspace);
-              return;
-            }
-            const routes = parsedRoutes.items.length ? parsedRoutes.items : undefined;
-            await onSave({
-              id: crypto.randomUUID(),
-              name: name.trim(),
-              description: description.trim(),
-              url: routes ? routes[0].url : url.trim(),
-              routes,
-              defaultView: routes && routes.length > 1 ? "canvas" : undefined,
-              genre: normalizeGenre(category),
-              createdAt: new Date().toISOString(),
-              cover,
-            });
-          } catch (err) {
-            dispatch({
-              type: "SUBMIT_ERROR",
-              message:
-                err instanceof Error
-                  ? err.message
-                  : "保存できませんでした。画像やブラウザの空き容量を確認してください。",
-            });
-          }
+          void submitWorkspace();
         }}
       >
         <label>
@@ -354,55 +306,16 @@ export function NewWorkspace({
           </select>
         </label>
         {captureMode !== "live" && (
-          <details className="pw-advanced">
-            <summary>詳細設定（ログイン状態・撮影前操作）</summary>
-            <label>
-              撮影前ステップ（任意 · 1 行 1 操作）
-              <textarea
-                rows={2}
-                value={stepsText}
-                onChange={(e) => setStepsText(e.target.value)}
-                placeholder={"click #open-modal\nwait 300"}
-              />
-            </label>
-            <label>
-              ログイン状態（storageState JSON · 任意）
-              <textarea
-                rows={2}
-                value={authJson}
-                onChange={(e) => setAuthJson(e.target.value)}
-                placeholder='{"cookies":[...],"origins":[...]}'
-              />
-            </label>
-            <div className="pw-auth-row">
-              <button
-                type="button"
-                className="btn"
-                disabled={!authJson.trim()}
-                onClick={async () => {
-                  if (!url.trim() || !validUrl(url.trim())) {
-                    setAuthMsg("先にプレビュー URL を入力してください。");
-                    return;
-                  }
-                  try {
-                    const parsed = JSON.parse(authJson);
-                    const saved = await pwSaveAuth(
-                      new URL(url.trim(), location.href).href,
-                      parsed as Record<string, unknown>,
-                    );
-                    setAuthMsg(`ログイン状態を保存しました (${saved.origin})`);
-                  } catch (e) {
-                    setAuthMsg(
-                      e instanceof Error ? e.message : "認証 JSON を解析できませんでした。",
-                    );
-                  }
-                }}
-              >
-                このオリジンのログイン状態を保存
-              </button>
-              {authMsg && <span className="help">{authMsg}</span>}
-            </div>
-          </details>
+          <PlaywrightAdvancedDetails
+            targetUrl={url}
+            stepsText={stepsText}
+            onStepsChange={setStepsText}
+            authJson={authJson}
+            onAuthJsonChange={setAuthJson}
+            authMsg={authMsg}
+            onAuthMsgChange={setAuthMsg}
+            missingUrlMessage="先にプレビュー URL を入力してください。"
+          />
         )}
         {captureMode === "live" && (
           <>

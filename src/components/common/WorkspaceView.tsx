@@ -166,7 +166,11 @@ class ViewSession {
     }
   }
 }
+export type ViewSessionHandle = ViewSession;
 const Context = createContext<ViewSession | null>(null);
+export function useViewSession() {
+  return useContext(Context);
+}
 export function WorkspaceView({ id, children }: { id: string; children: ReactNode }) {
   const [session] = useState(() => new ViewSession(id));
   useLayoutEffect(() => {

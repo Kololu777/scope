@@ -175,8 +175,6 @@ export function WorkspaceRectangles(props: Props) {
           onEditMark={props.onEdit}
           onGeometry={props.onGeometry}
           onDisarm={props.onDisarm}
-          onCreate={() => {}}
-          onInspect={() => {}}
         />
       )}
       {drag && (

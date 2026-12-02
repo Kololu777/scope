@@ -5,12 +5,13 @@ import { Dialog } from "./Dialog";
 import { validUrl } from "../../lib/model";
 import type { Size, Variant } from "../../lib/model";
 import { parseBulkRoutes, routeLabel } from "../../lib/routes";
+import { buildMatrixProfiles } from "../../../server/pw-profiles.mjs";
+import { formatStepError, PlaywrightAdvancedDetails } from "../common/PlaywrightAdvancedDetails";
 import {
   parseReplaySteps,
   pwCrawlSpa,
   pwCreateSnapshot,
   pwGenerateMatrix,
-  pwSaveAuth,
 } from "../../lib/pwClient";
 
 type VariantFormMode = "single" | "bulk" | "playwright";
@@ -218,24 +219,192 @@ export function VariantForm({
       : mode === "bulk"
         ? "複数ルートを一括追加"
         : "候補を追加";
-  async function saveAuthFor(targetUrl: string) {
-    if (!targetUrl.trim() || !validUrl(targetUrl.trim())) {
-      setAuthMsg("先に対象 URL を入力してください。");
+
+  async function submitPlaywright() {
+    if (!onSaveMany) return;
+    const target = pwUrl.trim();
+    if (!target || !validUrl(target)) {
+      dispatch({ type: "SET_ERROR", error: "HTTP(S) の対象 URL を入力してください。" });
       return;
     }
+    const resolved = new URL(target, location.href).href;
+    const steps = parseReplaySteps(stepsText);
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    dispatch({ type: "START_SUBMIT" });
     try {
-      const parsedAuth = JSON.parse(authJson);
-      if (!parsedAuth || typeof parsedAuth !== "object") {
-        setAuthMsg("storageState JSON の形式が正しくありません。");
+      if (pwMode === "matrix") {
+        const profiles = buildMatrixProfiles({ includeDark: pwIncludeDark, steps });
+        const res = await pwGenerateMatrix({ url: resolved, profiles }, ac.signal);
+        if (closedRef.current || ac.signal.aborted) return;
+        const failedItems = res.items.filter((item) => item.stepErrors?.length);
+        if (failedItems.length) {
+          const first = failedItems[0].stepErrors![0];
+          dispatch({
+            type: "SUBMIT_ERROR",
+            error: `撮影前操作の再現に失敗しました（${failedItems.length} 件: ${first.action}${first.selector ? ` ${first.selector}` : ""} — ${first.message}）。手順を確認してから再実行してください。`,
+          });
+          return;
+        }
+        onSaveMany(
+          res.items.map((item) => ({
+            id: crypto.randomUUID(),
+            name: item.name,
+            url: item.url,
+            viewport: { width: item.snapshot.width, height: item.snapshot.height },
+            colorScheme: item.snapshot.colorScheme,
+            snapshot: item.snapshot,
+          })),
+          true,
+        );
+        if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
+      } else {
+        const res = await pwCrawlSpa(
+          {
+            url: resolved,
+            maxPages: pwMaxPages,
+            maxDepth: 1,
+            viewport: defaultViewport,
+            captureSnapshots: true,
+            steps: steps.length ? steps : undefined,
+          },
+          ac.signal,
+        );
+        if (closedRef.current || ac.signal.aborted) return;
+        if (!res.pages.length) {
+          dispatch({
+            type: "SUBMIT_ERROR",
+            error: "ページを取得できませんでした。URL を確認してください。",
+          });
+          return;
+        }
+        const failedPages = res.pages.filter((pg) => pg.stepErrors?.length);
+        if (failedPages.length) {
+          const first = failedPages[0].stepErrors![0];
+          dispatch({
+            type: "SUBMIT_ERROR",
+            error: `撮影前操作の再現に失敗しました（${failedPages.length} ページ: ${first.action}${first.selector ? ` ${first.selector}` : ""} — ${first.message}）。手順を確認してから再実行してください。`,
+          });
+          return;
+        }
+        onSaveMany(
+          res.pages.map((pg) => ({
+            id: crypto.randomUUID(),
+            name: pg.title ? `${pg.title} (${routeLabel(pg.url)})` : routeLabel(pg.url),
+            url: pg.url,
+            snapshot: pg.snapshot ?? undefined,
+          })),
+          true,
+        );
+        if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
+      }
+    } catch (err) {
+      if (closedRef.current || ac.signal.aborted) return;
+      dispatch({
+        type: "SUBMIT_ERROR",
+        error: err instanceof Error ? err.message : "一括展開に失敗しました。",
+      });
+    }
+  }
+
+  function submitBulk() {
+    if (!onSaveMany) return;
+    if (!parsed.items.length) {
+      dispatch({
+        type: "SET_ERROR",
+        error: "追加するルートや URL を 1 行以上入力してください。",
+      });
+      return;
+    }
+    if (parsed.invalid.length) {
+      dispatch({
+        type: "SET_ERROR",
+        error: "無効なルートがあります: " + parsed.invalid[0],
+      });
+      return;
+    }
+    onSaveMany(
+      parsed.items.map((item) => ({
+        id: crypto.randomUUID(),
+        name: item.name,
+        url: item.url,
+      })),
+      openCanvas,
+    );
+  }
+
+  async function submitSingle() {
+    if (!name.trim() || !url.trim() || !validUrl(url)) {
+      dispatch({
+        type: "SET_ERROR",
+        error: "候補名と HTTP(S) URL またはパスを入力してください。",
+      });
+      return;
+    }
+    const cleanUrl = url.trim();
+    if (!asSnapshot) {
+      onSave({
+        ...variant,
+        id: variant?.id ?? crypto.randomUUID(),
+        name: name.trim(),
+        url: cleanUrl,
+        colorScheme: variant?.colorScheme,
+        snapshot: undefined,
+      });
+      return;
+    }
+    const steps = parseReplaySteps(stepsText);
+    // Renaming an existing snapshot candidate without changing URL or adding steps preserves
+    // its recorded snapshot, viewport dimensions, and colorScheme without re-capturing.
+    if (variant?.snapshot && cleanUrl === variant.url && steps.length === 0) {
+      onSave({ ...variant, name: name.trim(), url: cleanUrl });
+      return;
+    }
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    dispatch({ type: "START_SUBMIT" });
+    try {
+      const resolved = new URL(cleanUrl, location.href).href;
+      const targetViewport = variant?.snapshot
+        ? { width: variant.snapshot.width, height: variant.snapshot.height }
+        : defaultViewport;
+      const targetScheme = variant?.colorScheme ?? variant?.snapshot?.colorScheme;
+      const created = await pwCreateSnapshot(
+        {
+          url: resolved,
+          viewport: targetViewport,
+          colorScheme: targetScheme,
+          steps: steps.length ? steps : undefined,
+        },
+        ac.signal,
+      );
+      if (closedRef.current || ac.signal.aborted) return;
+      const candidate: Variant = {
+        ...variant,
+        id: variant?.id ?? crypto.randomUUID(),
+        name: name.trim(),
+        url: cleanUrl,
+        colorScheme: targetScheme ?? created.meta.colorScheme,
+        snapshot: created.meta,
+      };
+      if (created.stepErrors?.length) {
+        dispatch({
+          type: "SUBMIT_STEP_WARNING",
+          candidate,
+          details: created.stepErrors.map((se) => formatStepError(se)),
+        });
         return;
       }
-      const resolved = new URL(targetUrl.trim(), location.href).href;
-      const saved = await pwSaveAuth(resolved, parsedAuth as Record<string, unknown>);
-      if (closedRef.current) return;
-      setAuthMsg(`ログイン状態を保存しました (${saved.origin})`);
-    } catch (e) {
-      if (closedRef.current) return;
-      setAuthMsg(e instanceof Error ? e.message : "認証 JSON を解析できませんでした。");
+      onSave(candidate);
+      if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
+    } catch (err) {
+      if (closedRef.current || ac.signal.aborted) return;
+      dispatch({
+        type: "SUBMIT_ERROR",
+        error: err instanceof Error ? err.message : "静止画＋DOM 解析の撮影に失敗しました。",
+      });
     }
   }
   return (
@@ -272,125 +441,9 @@ export function VariantForm({
       )}
       {mode === "playwright" && !variant && onSaveMany ? (
         <form
-          onSubmit={async (e) => {
+          onSubmit={(e) => {
             e.preventDefault();
-            const target = pwUrl.trim();
-            if (!target || !validUrl(target)) {
-              dispatch({ type: "SET_ERROR", error: "HTTP(S) の対象 URL を入力してください。" });
-              return;
-            }
-            const resolved = new URL(target, location.href).href;
-            const steps = parseReplaySteps(stepsText);
-            abortRef.current?.abort();
-            const ac = new AbortController();
-            abortRef.current = ac;
-            dispatch({ type: "START_SUBMIT" });
-            try {
-              if (pwMode === "matrix") {
-                const profiles = [
-                  {
-                    id: "mobile",
-                    name: "Mobile (390×844)",
-                    viewport: { width: 390, height: 844 },
-                    colorScheme: "light" as const,
-                    steps: steps.length ? steps : undefined,
-                  },
-                  {
-                    id: "tablet",
-                    name: "Tablet (820×1180)",
-                    viewport: { width: 820, height: 1180 },
-                    colorScheme: "light" as const,
-                    steps: steps.length ? steps : undefined,
-                  },
-                  {
-                    id: "desktop",
-                    name: "Desktop (1440×900)",
-                    viewport: { width: 1440, height: 900 },
-                    colorScheme: "light" as const,
-                    steps: steps.length ? steps : undefined,
-                  },
-                  ...(pwIncludeDark
-                    ? [
-                        {
-                          id: "desktop-dark",
-                          name: "Desktop Dark (1440×900)",
-                          viewport: { width: 1440, height: 900 },
-                          colorScheme: "dark" as const,
-                          steps: steps.length ? steps : undefined,
-                        },
-                      ]
-                    : []),
-                ];
-                const res = await pwGenerateMatrix({ url: resolved, profiles }, ac.signal);
-                if (closedRef.current || ac.signal.aborted) return;
-                const failedItems = res.items.filter((item) => item.stepErrors?.length);
-                if (failedItems.length) {
-                  const first = failedItems[0].stepErrors![0];
-                  dispatch({
-                    type: "SUBMIT_ERROR",
-                    error: `撮影前操作の再現に失敗しました（${failedItems.length} 件: ${first.action}${first.selector ? ` ${first.selector}` : ""} — ${first.message}）。手順を確認してから再実行してください。`,
-                  });
-                  return;
-                }
-                onSaveMany(
-                  res.items.map((item) => ({
-                    id: crypto.randomUUID(),
-                    name: item.name,
-                    url: item.url,
-                    viewport: { width: item.snapshot.width, height: item.snapshot.height },
-                    colorScheme: item.snapshot.colorScheme,
-                    snapshot: item.snapshot,
-                  })),
-                  true,
-                );
-                if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
-              } else {
-                const res = await pwCrawlSpa(
-                  {
-                    url: resolved,
-                    maxPages: pwMaxPages,
-                    maxDepth: 1,
-                    viewport: defaultViewport,
-                    captureSnapshots: true,
-                    steps: steps.length ? steps : undefined,
-                  },
-                  ac.signal,
-                );
-                if (closedRef.current || ac.signal.aborted) return;
-                if (!res.pages.length) {
-                  dispatch({
-                    type: "SUBMIT_ERROR",
-                    error: "ページを取得できませんでした。URL を確認してください。",
-                  });
-                  return;
-                }
-                const failedPages = res.pages.filter((pg) => pg.stepErrors?.length);
-                if (failedPages.length) {
-                  const first = failedPages[0].stepErrors![0];
-                  dispatch({
-                    type: "SUBMIT_ERROR",
-                    error: `撮影前操作の再現に失敗しました（${failedPages.length} ページ: ${first.action}${first.selector ? ` ${first.selector}` : ""} — ${first.message}）。手順を確認してから再実行してください。`,
-                  });
-                  return;
-                }
-                onSaveMany(
-                  res.pages.map((pg) => ({
-                    id: crypto.randomUUID(),
-                    name: pg.title ? `${pg.title} (${routeLabel(pg.url)})` : routeLabel(pg.url),
-                    url: pg.url,
-                    snapshot: pg.snapshot ?? undefined,
-                  })),
-                  true,
-                );
-                if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
-              }
-            } catch (err) {
-              if (closedRef.current || ac.signal.aborted) return;
-              dispatch({
-                type: "SUBMIT_ERROR",
-                error: err instanceof Error ? err.message : "一括展開に失敗しました。",
-              });
-            }
+            void submitPlaywright();
           }}
         >
           <div className="pw-mode-picker">
@@ -446,38 +499,18 @@ export function VariantForm({
               />
             </label>
           )}
-          <details className="pw-advanced">
-            <summary>詳細設定（ログイン状態・撮影前操作）</summary>
-            <label>
-              撮影前ステップ（任意 · 1 行 1 操作）
-              <textarea
-                rows={3}
-                value={stepsText}
-                onChange={(e) => setStepsText(e.target.value)}
-                placeholder={"click #open-modal\nfill #email | user@example.com\nwait 300"}
-              />
-            </label>
-            <label>
-              ログイン状態（storageState JSON · 任意）
-              <textarea
-                rows={2}
-                value={authJson}
-                onChange={(e) => setAuthJson(e.target.value)}
-                placeholder='{"cookies":[...],"origins":[...]}'
-              />
-            </label>
-            <div className="pw-auth-row">
-              <button
-                type="button"
-                className="btn"
-                disabled={!authJson.trim()}
-                onClick={() => void saveAuthFor(pwUrl)}
-              >
-                このオリジンのログイン状態を保存
-              </button>
-              {authMsg && <span className="help">{authMsg}</span>}
-            </div>
-          </details>
+          <PlaywrightAdvancedDetails
+            targetUrl={pwUrl}
+            stepsText={stepsText}
+            onStepsChange={setStepsText}
+            authJson={authJson}
+            onAuthJsonChange={setAuthJson}
+            authMsg={authMsg}
+            onAuthMsgChange={setAuthMsg}
+            stepsRows={3}
+            stepsPlaceholder={"click #open-modal\nfill #email | user@example.com\nwait 300"}
+            isClosedRef={closedRef}
+          />
           <p className="help">
             実ブラウザで撮影・DOM マップ抽出・自動診断を行い、iframe
             不可のサイトでもそのまま注釈やレイアウト確認ができる候補として並べます。
@@ -496,28 +529,7 @@ export function VariantForm({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!parsed.items.length) {
-              dispatch({
-                type: "SET_ERROR",
-                error: "追加するルートや URL を 1 行以上入力してください。",
-              });
-              return;
-            }
-            if (parsed.invalid.length) {
-              dispatch({
-                type: "SET_ERROR",
-                error: "無効なルートがあります: " + parsed.invalid[0],
-              });
-              return;
-            }
-            onSaveMany(
-              parsed.items.map((item) => ({
-                id: crypto.randomUUID(),
-                name: item.name,
-                url: item.url,
-              })),
-              openCanvas,
-            );
+            submitBulk();
           }}
         >
           <label>
@@ -621,87 +633,9 @@ export function VariantForm({
         </form>
       ) : (
         <form
-          onSubmit={async (e) => {
+          onSubmit={(e) => {
             e.preventDefault();
-            if (!name.trim() || !url.trim() || !validUrl(url)) {
-              dispatch({
-                type: "SET_ERROR",
-                error: "候補名と HTTP(S) URL またはパスを入力してください。",
-              });
-              return;
-            }
-            const cleanUrl = url.trim();
-            if (asSnapshot) {
-              const steps = parseReplaySteps(stepsText);
-              // Renaming an existing snapshot candidate without changing URL or adding steps preserves
-              // its recorded snapshot, viewport dimensions, and colorScheme without re-capturing.
-              if (variant?.snapshot && cleanUrl === variant.url && steps.length === 0) {
-                onSave({
-                  ...variant,
-                  name: name.trim(),
-                  url: cleanUrl,
-                });
-                return;
-              }
-              abortRef.current?.abort();
-              const ac = new AbortController();
-              abortRef.current = ac;
-              dispatch({ type: "START_SUBMIT" });
-              try {
-                const resolved = new URL(cleanUrl, location.href).href;
-                const targetViewport = variant?.snapshot
-                  ? { width: variant.snapshot.width, height: variant.snapshot.height }
-                  : defaultViewport;
-                const targetScheme = variant?.colorScheme ?? variant?.snapshot?.colorScheme;
-                const created = await pwCreateSnapshot(
-                  {
-                    url: resolved,
-                    viewport: targetViewport,
-                    colorScheme: targetScheme,
-                    steps: steps.length ? steps : undefined,
-                  },
-                  ac.signal,
-                );
-                if (closedRef.current || ac.signal.aborted) return;
-                const candidate: Variant = {
-                  ...variant,
-                  id: variant?.id ?? crypto.randomUUID(),
-                  name: name.trim(),
-                  url: cleanUrl,
-                  colorScheme: targetScheme ?? created.meta.colorScheme,
-                  snapshot: created.meta,
-                };
-                if (created.stepErrors?.length) {
-                  dispatch({
-                    type: "SUBMIT_STEP_WARNING",
-                    candidate,
-                    details: created.stepErrors.map(
-                      (se) =>
-                        `ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`,
-                    ),
-                  });
-                  return;
-                }
-                onSave(candidate);
-                if (!closedRef.current) dispatch({ type: "CLEAR_PHASE" });
-              } catch (err) {
-                if (closedRef.current || ac.signal.aborted) return;
-                dispatch({
-                  type: "SUBMIT_ERROR",
-                  error:
-                    err instanceof Error ? err.message : "静止画＋DOM 解析の撮影に失敗しました。",
-                });
-              }
-              return;
-            }
-            onSave({
-              ...variant,
-              id: variant?.id ?? crypto.randomUUID(),
-              name: name.trim(),
-              url: cleanUrl,
-              colorScheme: variant?.colorScheme,
-              snapshot: undefined,
-            });
+            void submitSingle();
           }}
         >
           <label>
@@ -732,38 +666,16 @@ export function VariantForm({
             静止画＋DOM 解析として取り込む（iframe 不可・外部サイト対応）
           </label>
           {asSnapshot && (
-            <details className="pw-advanced">
-              <summary>詳細設定（ログイン状態・撮影前操作）</summary>
-              <label>
-                撮影前ステップ（任意 · 1 行 1 操作）
-                <textarea
-                  rows={2}
-                  value={stepsText}
-                  onChange={(e) => setStepsText(e.target.value)}
-                  placeholder={"click #open-modal\nwait 300"}
-                />
-              </label>
-              <label>
-                ログイン状態（storageState JSON · 任意）
-                <textarea
-                  rows={2}
-                  value={authJson}
-                  onChange={(e) => setAuthJson(e.target.value)}
-                  placeholder='{"cookies":[...],"origins":[...]}'
-                />
-              </label>
-              <div className="pw-auth-row">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!authJson.trim()}
-                  onClick={() => void saveAuthFor(url)}
-                >
-                  このオリジンのログイン状態を保存
-                </button>
-                {authMsg && <span className="help">{authMsg}</span>}
-              </div>
-            </details>
+            <PlaywrightAdvancedDetails
+              targetUrl={url}
+              stepsText={stepsText}
+              onStepsChange={setStepsText}
+              authJson={authJson}
+              onAuthJsonChange={setAuthJson}
+              authMsg={authMsg}
+              onAuthMsgChange={setAuthMsg}
+              isClosedRef={closedRef}
+            />
           )}
           <p className="help">ページや単体コンポーネントのプレビュー URL を指定できます。</p>
           <details>

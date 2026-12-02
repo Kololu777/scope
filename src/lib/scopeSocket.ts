@@ -1,6 +1,12 @@
 import type { Board } from "./model";
 import type { BoardOp } from "./boardOps";
-import type { AgentPref, AgentStatusUpdate, ConnectedAgent } from "./agentBridge";
+import type {
+  AgentPref,
+  AgentStatusUpdate,
+  ConnectedAgent,
+  DispatchJob,
+  RegisteredBinding,
+} from "./agentBridge";
 import type { PwJobEvent, VerificationReport } from "./pwClient";
 
 const PROFILE_KEY = "scope.profile.v1";
@@ -116,10 +122,14 @@ export type ScopeSocketCallbacks = {
     rev: number;
     board: Board | null;
     agents: ConnectedAgent[];
+    bindings: RegisteredBinding[];
+    jobs: DispatchJob[];
     updates: AgentStatusUpdate[];
   }) => void;
   onBoardSync?: (payload: { rev: number; board: Board; ackOpId: string | null }) => void;
   onAgents?: (agents: ConnectedAgent[]) => void;
+  onBindings?: (bindings: RegisteredBinding[]) => void;
+  onJobs?: (jobs: DispatchJob[]) => void;
   onStatus?: (update: AgentStatusUpdate) => void;
   onPwJob?: (job: PwJobEvent) => void;
   onVerified?: (report: VerificationReport) => void;
@@ -137,6 +147,23 @@ export type ScopeSocketHandle = {
   isOpen: () => boolean;
   close: () => void;
 };
+
+export async function bindAgentHttp(
+  boardKey: string,
+  agentId: string | null,
+): Promise<ConnectedAgent[]> {
+  const res = await fetch("/api/agent/bind", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ boardKey, agentId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    agents?: ConnectedAgent[];
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || "Agent の接続に失敗しました。");
+  return data.agents ?? [];
+}
 
 export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle {
   const embedded = typeof window !== "undefined" && window !== window.top;
@@ -201,6 +228,8 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
           rev: typeof msg.rev === "number" ? msg.rev : 0,
           board: (msg.board as Board | null) ?? null,
           agents: Array.isArray(msg.agents) ? (msg.agents as ConnectedAgent[]) : [],
+          bindings: Array.isArray(msg.bindings) ? (msg.bindings as RegisteredBinding[]) : [],
+          jobs: Array.isArray(msg.jobs) ? (msg.jobs as DispatchJob[]) : [],
           updates: Array.isArray(msg.updates) ? (msg.updates as AgentStatusUpdate[]) : [],
         });
       } else if (msg.type === "board.sync" && msg.board) {
@@ -211,6 +240,10 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
         });
       } else if (msg.type === "agents" && Array.isArray(msg.agents)) {
         cb.onAgents?.(msg.agents as ConnectedAgent[]);
+      } else if (msg.type === "bindings" && Array.isArray(msg.bindings)) {
+        cb.onBindings?.(msg.bindings as RegisteredBinding[]);
+      } else if (msg.type === "jobs" && Array.isArray(msg.jobs)) {
+        cb.onJobs?.(msg.jobs as DispatchJob[]);
       } else if (msg.type === "status" && msg.update) {
         cb.onStatus?.(msg.update as AgentStatusUpdate);
       } else if (msg.type === "pw.job") {
@@ -299,18 +332,7 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
           sendJson({ type: "agent.bind", reqId, boardKey: cb.boardKey, agentId });
         });
       }
-      return fetch("/api/agent/bind", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ boardKey: cb.boardKey, agentId }),
-      }).then(async (res) => {
-        const data = (await res.json().catch(() => ({}))) as {
-          agents?: ConnectedAgent[];
-          error?: string;
-        };
-        if (!res.ok) throw new Error(data.error || "Agent の接続に失敗しました。");
-        return data.agents ?? [];
-      });
+      return bindAgentHttp(cb.boardKey, agentId);
     },
     isOpen() {
       return !!ws && ws.readyState === WebSocket.OPEN;

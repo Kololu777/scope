@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Minimal zero-dependency MCP stdio server for reading Scope exports and reporting progress.
 import { verificationDiffLabel } from "../server/verification.mjs";
+import { createAgentRegistryStore } from "../server/agent-registry-store.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +14,7 @@ const handoffRoot = resolve(
 );
 const exportsDir = join(handoffRoot, "exports");
 const updatesFile = join(handoffRoot, "updates.json");
+const registryStore = createAgentRegistryStore({ rootDir: handoffRoot });
 const VALID_ID = /^[a-z0-9][a-z0-9_-]{1,63}$/i;
 
 const TOOLS = [
@@ -133,6 +135,86 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "register_agent",
+    description:
+      "Register this coding agent (agy / claude-code / codex) as the persistent handler for a Scope page URL or board. Online agents receive TUI push; offline agents fall back to headless CLI in cwd.",
+    inputSchema: {
+      type: "object",
+      required: ["agentKind"],
+      properties: {
+        url: {
+          type: "string",
+          description: "Target page URL to bind (e.g. 'http://localhost:3000/checkout').",
+        },
+        boardKey: {
+          type: "string",
+          description: "Optional boardKey to bind at workspace/board level when url is omitted.",
+        },
+        project: {
+          type: "string",
+          description: "Optional project/workspace label for board-level bindings.",
+        },
+        agentKind: {
+          type: "string",
+          enum: ["agy", "claude-code", "codex"],
+          description: "Agent CLI type.",
+        },
+        agentInstanceId: {
+          type: "string",
+          description: "Optional unique identifier for this agent instance.",
+        },
+        label: {
+          type: "string",
+          description: "Human-readable display name shown in Scope UI.",
+        },
+        cwd: {
+          type: "string",
+          description:
+            "Absolute repository directory path for headless CLI execution and TUI matching.",
+        },
+        presence: {
+          type: "string",
+          enum: ["online", "offline"],
+          description: "Initial presence state (default: offline).",
+        },
+        executionMode: {
+          type: "string",
+          enum: ["real-cli", "queue-only", "mock"],
+          description: "Behavior when TUI is offline (default: real-cli).",
+        },
+        origin: {
+          type: "string",
+          description: "Optional Scope server origin.",
+        },
+      },
+    },
+  },
+  {
+    name: "heartbeat_agent",
+    description: "Refresh live TUI presence ('online' or 'offline') for a registered Scope agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bindingId: { type: "string", description: "Binding ID (e.g. 'bind_a1b2c3d4')." },
+        agentInstanceId: { type: "string", description: "Registered agentInstanceId." },
+        presence: { type: "string", enum: ["online", "offline"] },
+        heartbeatTtlMs: { type: "number" },
+        origin: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "list_registered_agents",
+    description:
+      "List all registered Scope page/board -> Agent bindings along with their presence, repository cwd, and execution mode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        origin: { type: "string" },
+      },
+    },
+  },
 ];
 
 async function readMeta(id) {
@@ -219,6 +301,37 @@ async function postVerifyToOrigin(origin, payload) {
   } catch {
     return null;
   }
+}
+
+async function requestLocalScope(method, path, payload, explicitOrigin) {
+  const origins = [
+    ...new Set(
+      [explicitOrigin, "http://127.0.0.1:5174", "http://127.0.0.1:5173"].filter(
+        (o) => typeof o === "string" && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o),
+      ),
+    ),
+  ];
+  for (const origin of origins) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: payload !== undefined ? { "Content-Type": "application/json" } : undefined,
+        body: payload !== undefined ? JSON.stringify(payload) : undefined,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) return { ok: true, live: true, data };
+      if (res.status >= 400 && res.status < 500 && data?.error) {
+        return { ok: false, live: true, error: data.error };
+      }
+    } catch {
+      /* Try next origin or local fallback. */
+    }
+  }
+  return null;
 }
 
 async function notifyStatus(meta, status, summary, markIds, explicitOrigin, autoVerify = true) {
@@ -572,6 +685,98 @@ async function callTool(name, args = {}) {
           text: result.notified
             ? `Scope のカンバンを更新しました (${status}, marks: ${result.update.markIds.length}, live: ${result.live}).`
             : `更新対象の注釈 ID がありませんでした (${result.reason}).`,
+        },
+      ],
+    };
+  }
+
+  if (name === "register_agent") {
+    const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+    const boardKey = typeof args.boardKey === "string" ? args.boardKey.trim() : "";
+    if (!rawUrl && !boardKey) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "url または boardKey のどちらかを指定してください。" }],
+      };
+    }
+    const target = rawUrl
+      ? {
+          kind: "page",
+          url: rawUrl,
+          label: typeof args.project === "string" ? args.project.trim() : undefined,
+        }
+      : {
+          kind: "board",
+          boardKey,
+          project:
+            typeof args.project === "string" && args.project.trim() ? args.project.trim() : "Board",
+        };
+    const payload = {
+      target,
+      agentKind: args.agentKind,
+      agentInstanceId: args.agentInstanceId,
+      label: args.label,
+      cwd: args.cwd || process.cwd(),
+      presence: args.presence,
+      executionMode: args.executionMode,
+    };
+    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : undefined;
+    const remote = await requestLocalScope("POST", "/api/agent/bindings", payload, explicitOrigin);
+    if (remote?.ok) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(remote.data.binding, null, 2) }],
+      };
+    }
+    if (remote && !remote.ok) {
+      return { isError: true, content: [{ type: "text", text: remote.error }] };
+    }
+    const { binding } = registryStore.upsertBinding(payload);
+    return {
+      content: [{ type: "text", text: JSON.stringify(binding, null, 2) }],
+    };
+  }
+
+  if (name === "heartbeat_agent") {
+    const payload = {
+      bindingId: typeof args.bindingId === "string" ? args.bindingId.trim() : undefined,
+      agentInstanceId:
+        typeof args.agentInstanceId === "string" ? args.agentInstanceId.trim() : undefined,
+      presence: args.presence === "offline" ? "offline" : "online",
+      heartbeatTtlMs: typeof args.heartbeatTtlMs === "number" ? args.heartbeatTtlMs : undefined,
+    };
+    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : undefined;
+    const remote = await requestLocalScope("POST", "/api/agent/heartbeat", payload, explicitOrigin);
+    if (remote?.ok) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(remote.data.matched, null, 2) }],
+      };
+    }
+    if (remote && !remote.ok) {
+      return { isError: true, content: [{ type: "text", text: remote.error }] };
+    }
+    const result = registryStore.heartbeat(payload);
+    if (!result.matched.length) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "該当する登録済み Agent が見つかりません。" }],
+      };
+    }
+    return {
+      content: [{ type: "text", text: JSON.stringify(result.matched, null, 2) }],
+    };
+  }
+
+  if (name === "list_registered_agents") {
+    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : undefined;
+    const remote = await requestLocalScope("GET", "/api/agent/bindings", undefined, explicitOrigin);
+    const bindings = remote?.ok ? remote.data.bindings : registryStore.listBindings();
+    return {
+      content: [
+        {
+          type: "text",
+          text: bindings.length
+            ? JSON.stringify(bindings, null, 2)
+            : "登録済みのページ ↔ Agent 紐付けはまだありません。",
         },
       ],
     };
