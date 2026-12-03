@@ -6,7 +6,6 @@ import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { createAgentBridge } from "./server/agent-bridge.mjs";
-import { listLocalArtifacts } from "./server/local-artifacts.mjs";
 function clientBridge(): Plugin {
   const bundle = async () =>
     (
@@ -37,17 +36,19 @@ function clientBridge(): Plugin {
     },
   };
 }
-// Pages saved from Claude artifacts live beside the releases, so the board can open them same-origin.
+// Pages saved from artifacts live beside the releases, so the board can open them same-origin.
 function localArtifacts(): Plugin {
-  const root = resolve(".scope-local/artifacts");
+  const defaultRoot = resolve(".scope-local/artifacts");
+  const testArtifactsRoot = join(tmpdir(), "scope-test-runtime", "artifacts");
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript",
-    ".css": "text/css",
-    ".json": "application/json",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".woff2": "font/woff2",
@@ -55,61 +56,55 @@ function localArtifacts(): Plugin {
   return {
     name: "scope-local-artifacts",
     configureServer(server) {
-      server.middlewares.use("/api/artifacts", async (req, res, next) => {
-        if (req.method !== "GET") return next();
+      server.middlewares.use("/artifacts", async (req, res, next) => {
         try {
           const isTestPort =
             server.config.server.port === 5175 ||
             Number(process.env.PORT || 0) === 5175 ||
-            String(req.headers.host || "").endsWith(":5175");
-          const artifacts = isTestPort ? [] : await listLocalArtifacts(root);
-          res.statusCode = 200;
-          res.setHeader("Content-Type", "application/json; charset=utf-8");
-          res.setHeader("Cache-Control", "no-cache");
-          res.end(JSON.stringify({ artifacts }));
-        } catch (e) {
-          next(e);
-        }
-      });
-      server.middlewares.use("/artifacts", async (req, res, next) => {
-        try {
+            process.argv.includes("5175");
+          const roots = isTestPort ? [testArtifactsRoot, defaultRoot] : [defaultRoot];
           const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
           const path = decodeURIComponent(parsed.pathname);
           const boardMatch = /^\/([^/]+)(?:\/(?:index\.html)?)?$/.exec(path);
-          if (boardMatch) {
-            const name = boardMatch[1];
-            const dir = join(root, name);
-            const cfgFile = join(dir, "scope.config.json");
-            const cfgStat = dir.startsWith(root + sep) && (await stat(cfgFile).catch(() => null));
-            if (cfgStat && cfgStat.isFile()) {
-              const html = await readFile(join(dir, "index.html"), "utf8").catch(() => null);
-              if (html === null || html.includes("data-scope-app")) {
-                const target = new URL("/", "http://127.0.0.1");
-                target.searchParams.set(
-                  "config",
-                  `/artifacts/${encodeURIComponent(name)}/scope.config.json`,
-                );
-                for (const [k, v] of parsed.searchParams) {
-                  if (k !== "config") target.searchParams.set(k, v);
+          for (const root of roots) {
+            if (boardMatch) {
+              const name = boardMatch[1];
+              const dir = join(root, name);
+              if (dir.startsWith(root + sep)) {
+                for (const cfgName of ["scope.graph.json", "scope.config.json"]) {
+                  const cfgFile = join(dir, cfgName);
+                  const cfgStat = await stat(cfgFile).catch(() => null);
+                  if (!cfgStat?.isFile()) continue;
+                  const html = await readFile(join(dir, "index.html"), "utf8").catch(() => null);
+                  if (html === null || html.includes("data-scope-app")) {
+                    const target = new URL("/", "http://127.0.0.1");
+                    target.searchParams.set(
+                      "config",
+                      `/artifacts/${encodeURIComponent(name)}/${cfgName}`,
+                    );
+                    for (const [k, v] of parsed.searchParams) {
+                      if (k !== "config") target.searchParams.set(k, v);
+                    }
+                    res.statusCode = 302;
+                    res.setHeader("Cache-Control", "no-cache");
+                    res.setHeader("Location", target.pathname + target.search);
+                    res.end();
+                    return;
+                  }
                 }
-                res.statusCode = 302;
-                res.setHeader("Cache-Control", "no-cache");
-                res.setHeader("Location", target.pathname + target.search);
-                res.end();
-                return;
               }
             }
+            const file = join(root, path.endsWith("/") ? path + "index.html" : path);
+            const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
+            if (found && found.isFile()) {
+              res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
+              res.setHeader("Cache-Control", "no-cache");
+              createReadStream(file).pipe(res);
+              return;
+            }
           }
-          const file = join(root, path.endsWith("/") ? path + "index.html" : path);
-          const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
-          if (!found || !found.isFile()) {
-            res.statusCode = 404;
-            res.end("Not found");
-            return;
-          }
-          res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
-          res.setHeader("Cache-Control", "no-cache");
-          createReadStream(file).pipe(res);
+          res.statusCode = 404;
+          res.end("Not found");
         } catch (e) {
           next(e);
         }
@@ -131,9 +126,13 @@ function agentBridge(): Plugin {
           ? {
               runtimeDir: testRuntime,
               snapshotsDir: join(testRuntime, "snapshots"),
+              artifactsDir: join(testRuntime, "artifacts"),
               boardsDir: null,
             }
-          : { boardsDir: join(".scope-local", "boards", "dev") },
+          : {
+              artifactsDir: resolve(".scope-local", "artifacts"),
+              boardsDir: join(".scope-local", "boards", "dev"),
+            },
       );
       server.middlewares.use((req, res, next) => {
         void bridge.middleware(req, res, next);

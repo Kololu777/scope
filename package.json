@@ -8,13 +8,15 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "oxlint src server tests scripts vite.config.ts",
+    "lint": "oxlint src server tests scripts electron vite.config.ts",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "playwright test",
     "hooks": "lefthook install",
     "model:check": "node scripts/check-model.mjs",
-    "release:local": "tsc --noEmit && node server/local-scope.mjs publish"
+    "release:local": "tsc --noEmit && node server/local-scope.mjs publish",
+    "electron": "electron electron/main.mjs",
+    "electron:dev": "SCOPE_URL=http://127.0.0.1:5174/ electron electron/main.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -30,6 +32,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.0",
     "esbuild": "^0.25.0",
     "lefthook": "^2.0.0",
     "oxfmt": "^0.80.0",

@@ -1,6 +1,6 @@
 import { acceptsVerification } from "../../server/verification.mjs";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { loadBoard, type Board, type Config } from "../lib/model";
+import { loadBoard, reconcileGraphSpec, type Board, type Config } from "../lib/model";
 import { reconcileFeedback } from "../lib/releasedFeedback";
 import { applyBoardOp, type BoardOp } from "../lib/boardOps";
 import { readAgentPref } from "../lib/agentBridge";
@@ -177,15 +177,16 @@ export function useBoardHistory(key: string, config: Config) {
         setJobs(nextJobs);
         appendUpdates(updates);
         if (board && rev >= serverRevRef.current) {
+          const specMerged = reconcileGraphSpec(board, config);
           const reconciled = reconcileFeedback(
-            board,
+            specMerged,
             key,
             config.viewport,
             config.feedbackResolutions,
             config.project,
           );
           serverRevRef.current = rev;
-          serverBoardRef.current = board;
+          serverBoardRef.current = specMerged;
           if (reconciled !== board && config.feedbackResolutions?.length) {
             const receiptOp: BoardOp = {
               type: "applyReleasedFeedback",

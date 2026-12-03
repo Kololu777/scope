@@ -143,6 +143,7 @@ export async function pwCapture(params: {
   colorScheme?: "light" | "dark";
   steps?: ReplayStep[];
   waitMs?: number;
+  lightweight?: boolean;
 }): Promise<PwCaptureResult> {
   return await postJson<PwCaptureResult>("/api/pw/capture", params);
 }

@@ -16,6 +16,8 @@ const models = [
   { cfg: "model/SnapshotHistory.cfg", tla: "model/SnapshotHistory.tla", deadlock: false },
   { cfg: "model/ExportVerification.cfg", tla: "model/ExportVerification.tla", deadlock: true },
   { cfg: "model/InspectTool.cfg", tla: "model/InspectTool.tla", deadlock: true },
+  { cfg: "model/GraphBoardMerge.cfg", tla: "model/GraphBoardMerge.tla", deadlock: false },
+  { cfg: "model/DesktopFrameBridge.cfg", tla: "model/DesktopFrameBridge.tla", deadlock: true },
 ];
 const work = mkdtempSync(join(tmpdir(), "scope-tlc-"));
 try {

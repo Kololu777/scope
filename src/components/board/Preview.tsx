@@ -172,6 +172,7 @@ export function Preview({ surface, index, parked }: Props) {
 
   const holder = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement | null>(null);
+  const frameNameRef = useRef("scope-frame-" + crypto.randomUUID());
   const [width, setWidth] = useState(0);
   const [epoch, reloaded] = useState(0);
   const [menu, setMenu] = useViewState("preview.menu." + surface.surfaceKey, false);
@@ -375,6 +376,7 @@ export function Preview({ surface, index, parked }: Props) {
         ) : (
           <iframe
             ref={frame}
+            name={frameNameRef.current}
             src={variant.url}
             title={badge + " · " + displayName + " プレビュー"}
             tabIndex={annotate ? -1 : 0}

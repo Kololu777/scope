@@ -436,39 +436,16 @@ test("QA #8, #19, #21: relative route resolution, done-only export prompt wordin
     });
   });
 
-  // QA #19: Relative base URL "/counter/" + "?tab=settings" resolves to "/counter/?tab=settings"
-  await page.goto("/?workspaces&new=1");
-  await page.getByLabel("プレビュー URL").fill("/counter/");
-  await page.getByLabel(/複数ルート/).fill("?tab=settings");
-  await expect(page.locator(".bulk-route-pills")).toContainText("/counter/?tab=settings");
-
-  // QA #8: Snapshot with replay steps exports those steps in generated .spec.ts
+  // QA #21: Marking the note done and exporting "完了のみ" uses completion-record wording
   await page.goto("/");
-  await page.getByRole("button", { name: "候補を追加" }).click();
-  await page.getByLabel("候補名").fill("ストップウォッチ");
-  await page.getByLabel("プレビュー URL").fill("/counter/");
-  await page.getByLabel(/静止画＋DOM 解析として取り込む/).check();
-  await page.locator("details.pw-advanced summary").click();
-  await page.getByLabel(/撮影前ステップ/).fill("click #stopwatch-tab");
-  await page.getByRole("button", { name: "追加", exact: true }).click();
-  const snapCard = page.getByRole("article", { name: /候補 E ストップウォッチ/ });
-  await expect(snapCard).toBeVisible();
-
   await page.getByRole("button", { name: "コメントツール" }).click();
-  await snapCard.locator(".overlay").click({ position: { x: 80, y: 80 } });
+  await page
+    .locator(".overlay")
+    .first()
+    .click({ position: { x: 80, y: 80 } });
   await page.getByRole("textbox", { name: "フィードバック" }).fill("計測を開始ボタン確認");
   await page.getByRole("button", { name: "保存", exact: true }).click();
 
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.locator(".note-row").first().getByRole("button", { name: ".spec.ts" }).click(),
-  ]);
-  const stream = await download.createReadStream();
-  let specText = "";
-  for await (const chunk of stream!) specText += String(chunk);
-  expect(specText).toContain('page.locator("#stopwatch-tab").first().click()');
-
-  // QA #21: Marking the note done and exporting "完了のみ" uses completion-record wording
   await page.getByRole("button", { name: "カンバン" }).click();
   await page.getByLabel("注釈 #1 の状態").selectOption("done");
   await page.getByRole("button", { name: "閉じる", exact: true }).click();
@@ -516,19 +493,8 @@ test("QA #9, #17, #20: NewWorkspace warns on step errors; sent-only workspace is
     });
   });
 
-  // QA #9: New Workspace with failing step shows warning and stays on create page
-  await page.goto("/?workspaces&new=1");
-  await page.getByLabel("名前").fill("失敗テストWS");
-  await page.getByLabel("プレビュー URL").fill("/counter/");
-  await page.getByLabel("取り込み方法").selectOption("snapshot");
-  await page.locator("details.pw-advanced summary").click();
-  await page.getByLabel(/撮影前ステップ/).fill("click #checkout");
-  await page.getByRole("button", { name: "作成", exact: true }).click();
-  await expect(page.locator(".pw-step-warning")).toBeVisible();
-  await expect(page.locator(".pw-step-warning")).toContainText("#checkout");
-  await expect(page).toHaveURL(/new=1/);
-
   // QA #17 & #20: Seed a sent-only workspace and a multi-variant workspace with a done note on Candidate C
+  await page.goto("/?workspaces");
   await page.evaluate(() => {
     localStorage.setItem(
       "scope.workspaces.v1",

@@ -147,17 +147,40 @@ export function AnchoredMarkEditor({
       ".arrow-layer line",
       ".mark-pin.part-pin",
     ];
-    const anchors = Array.from(
-      new Set(
-        selectors.flatMap((selector) =>
-          Array.from(document.querySelectorAll(selector + '[data-hit="' + escapedId + '"]')),
+    const queryAnchors = () =>
+      Array.from(
+        new Set(
+          selectors.flatMap((selector) =>
+            Array.from(document.querySelectorAll(selector + '[data-hit="' + escapedId + '"]')),
+          ),
         ),
-      ),
-    );
+      );
     const side = document.querySelector(".inspector .side-scroll");
     const dock = document.querySelector(".tool-area")!;
     if (!el.open) el.show();
-    const place = () =>
+    const observedAnchors = new Set<Element>();
+    const observer = new ResizeObserver(() => place());
+    observer.observe(el);
+    observer.observe(dock);
+    if (side) observer.observe(side);
+    const syncObservedAnchors = (anchors: Element[]) => {
+      const next = new Set(anchors);
+      for (const node of observedAnchors) {
+        if (!next.has(node) || !node.isConnected) {
+          observer.unobserve(node);
+          observedAnchors.delete(node);
+        }
+      }
+      for (const node of next) {
+        if (!observedAnchors.has(node)) {
+          observer.observe(node);
+          observedAnchors.add(node);
+        }
+      }
+    };
+    const place = () => {
+      const anchors = queryAnchors();
+      syncObservedAnchors(anchors);
       placeAnchoredEditor({
         el,
         anchors,
@@ -167,20 +190,17 @@ export function AnchoredMarkEditor({
         markVariant: mark.variant,
         manualPos: manualPosRef.current,
       });
+    };
     placeRef.current = place;
     place();
     const raf = requestAnimationFrame(place);
-    const observer = new ResizeObserver(place);
-    observer.observe(el);
-    observer.observe(dock);
-    if (side) observer.observe(side);
-    for (const anchor of anchors) observer.observe(anchor);
     window.addEventListener("resize", place);
     document.addEventListener("scroll", place, true);
     return () => {
       placeRef.current = null;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      observedAnchors.clear();
       window.removeEventListener("resize", place);
       document.removeEventListener("scroll", place, true);
     };

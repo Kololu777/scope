@@ -6,7 +6,6 @@ import { ExportForm } from "../modals/ExportForm";
 import { ResolutionForm } from "../modals/ResolutionForm";
 import { Kanban } from "../modals/Kanban";
 import { AgentDialog } from "../modals/AgentDialog";
-import { discoverFramePaths, originOf } from "../../lib/routes";
 import { buildMarkPatch } from "../../lib/boardOps";
 import { downloadRegressionSpec } from "../../lib/testExport";
 import { names, removeMarkShape, type Tool } from "../../lib/model";
@@ -47,7 +46,6 @@ export function BoardModals() {
   const deleteMark = useBoardStore((s) => s.deleteMark);
   const updateVariant = useBoardStore((s) => s.updateVariant);
   const removeVariant = useBoardStore((s) => s.removeVariant);
-  const addManyVariants = useBoardStore((s) => s.addManyVariants);
   const moveFeedback = useBoardStore((s) => s.moveFeedback);
   const verifyMark = useBoardStore((s) => s.verifyMark);
   const saveMarkModal = useBoardStore((s) => s.saveMarkModal);
@@ -146,13 +144,8 @@ export function BoardModals() {
       {modal?.type === "variant" && (
         <VariantForm
           variant={modal.variant}
-          initialMode={modal.playwright ? "playwright" : modal.bulk ? "bulk" : "single"}
-          defaultBaseUrl={originOf(current.url)}
-          defaultViewport={config.viewport}
           onClose={() => setModal(null)}
           onSave={updateVariant}
-          onSaveMany={addManyVariants}
-          onDiscoverLinks={() => discoverFramePaths(refs.frames.get(current.id), current.url)}
           onRemove={
             modal.variant && board.variants.length > 1
               ? () => removeVariant(modal.variant!.id)

@@ -53,7 +53,7 @@ export function inFeedbackView(mark: Mark, view: FeedbackView) {
 }
 export type Action = Tool | "toggle" | "inspect";
 export type InspectProbeState = "loading" | "checking" | "ready" | "unavailable";
-export type InspectSource = "same-origin" | "bridge" | "snapshot" | null;
+export type InspectSource = "same-origin" | "bridge" | "electron" | "snapshot" | null;
 export type InspectCapability = {
   state: InspectProbeState;
   source: InspectSource;
@@ -113,6 +113,16 @@ export type MarkVerification = {
   diffUrl: string | null;
   diagnostics?: DiagnosticItem[];
 };
+export type GraphGroup = {
+  id: string;
+  label: string;
+};
+export type DeclaredFlowEdge = {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+};
 export type Variant = {
   id: string;
   name: string;
@@ -121,6 +131,9 @@ export type Variant = {
   snapshot?: SnapshotMeta;
   deviceSnapshots?: Record<string, SnapshotMeta>;
   colorScheme?: "light" | "dark";
+  group?: string;
+  source?: string;
+  kind?: "page" | "modal" | "state";
 };
 export type PageView = { scroll: Point; href: string };
 export type Measure = {
@@ -256,6 +269,11 @@ export type Config = {
   feedbackResolutions?: FeedbackResolution[];
   genreIcons?: Record<string, GenreIcon>;
   previousPreviewDefaults?: { revision: string; variants: Variant[] };
+  baseUrl?: string;
+  cwd?: string;
+  groups?: GraphGroup[];
+  edges?: DeclaredFlowEdge[];
+  specSlug?: string;
 };
 export function validUrl(raw: string) {
   try {
@@ -317,13 +335,96 @@ function parseResponsiveDevices(raw: unknown): ResponsiveDevice[] | undefined {
   }
   return items.length ? items : undefined;
 }
-type ConfigInput = Omit<Partial<Config>, "shortcuts" | "responsive"> & {
+type GraphNodeInput = {
+  id?: string;
+  label?: string;
+  name?: string;
+  url?: string;
+  group?: string;
+  source?: string;
+  kind?: "page" | "modal" | "state";
+  viewport?: Size;
+  colorScheme?: "light" | "dark";
+};
+type GraphEdgeInput = {
+  id?: string;
+  source?: string;
+  target?: string;
+  from?: string;
+  to?: string;
+  label?: string;
+};
+type ConfigInput = Omit<Partial<Config>, "shortcuts" | "responsive" | "edges"> & {
   shortcuts?: false | Partial<Record<Action, string | null>>;
   responsive?: ResponsiveInput[];
+  nodes?: GraphNodeInput[];
+  edges?: GraphEdgeInput[];
+  flows?: GraphEdgeInput[];
 };
-export function parseConfig(raw: ConfigInput): Config {
+function resolveSpecNodeUrl(rawUrl: string, baseUrl?: string, baseConfigUrl?: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (baseUrl && /^https?:\/\//i.test(baseUrl)) {
+    try {
+      return new URL(trimmed, baseUrl).href;
+    } catch {
+      return "";
+    }
+  }
+  if (trimmed.startsWith("/")) return trimmed;
+  if (baseConfigUrl) {
+    try {
+      const origin = typeof location !== "undefined" ? location.origin : "http://127.0.0.1";
+      const resolved = new URL(trimmed, new URL(baseConfigUrl, origin));
+      return resolved.origin === origin
+        ? resolved.pathname + resolved.search + resolved.hash
+        : resolved.href;
+    } catch {
+      return "";
+    }
+  }
+  return trimmed;
+}
+export function parseConfig(
+  raw: ConfigInput,
+  options?: { baseConfigUrl?: string; specSlug?: string },
+): Config {
   const viewport = raw.viewport ?? { width: 1920, height: 1080 };
+  const baseUrl =
+    typeof raw.baseUrl === "string" && /^https?:\/\//i.test(raw.baseUrl.trim())
+      ? raw.baseUrl.trim()
+      : undefined;
+  const cwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd.trim() : undefined;
+  const parsedFromNodes: Variant[] | undefined = Array.isArray(raw.nodes)
+    ? raw.nodes.map((n) => {
+        const id = typeof n?.id === "string" ? n.id.trim() : "";
+        const name =
+          (typeof n?.label === "string" && n.label.trim()) ||
+          (typeof n?.name === "string" && n.name.trim()) ||
+          id;
+        const url =
+          typeof n?.url === "string"
+            ? resolveSpecNodeUrl(n.url, baseUrl, options?.baseConfigUrl)
+            : "";
+        return {
+          id,
+          name,
+          url,
+          ...(typeof n?.group === "string" && n.group.trim() ? { group: n.group.trim() } : {}),
+          ...(typeof n?.source === "string" && n.source.trim() ? { source: n.source.trim() } : {}),
+          ...(n?.kind === "page" || n?.kind === "modal" || n?.kind === "state"
+            ? { kind: n.kind }
+            : {}),
+          ...(n?.viewport ? { viewport: n.viewport } : {}),
+          ...(n?.colorScheme === "light" || n?.colorScheme === "dark"
+            ? { colorScheme: n.colorScheme }
+            : {}),
+        };
+      })
+    : undefined;
   const variants =
+    parsedFromNodes ??
     raw.variants ??
     Array.from("abcd", (id) => ({
       id,
@@ -338,6 +439,32 @@ export function parseConfig(raw: ConfigInput): Config {
     throw new Error("variants には一意な id、名前、HTTP(S) URL を指定してください。");
   if (![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= 8192))
     throw new Error("viewport は 1〜8192 px の整数で設定してください。");
+  const variantIds = new Set(variants.map((v) => v.id));
+  const rawEdges = Array.isArray(raw.edges) ? raw.edges : Array.isArray(raw.flows) ? raw.flows : [];
+  const edges: DeclaredFlowEdge[] = [];
+  const seenEdges = new Set<string>();
+  for (const e of rawEdges) {
+    const from = (e?.source ?? e?.from ?? "").trim();
+    const to = (e?.target ?? e?.to ?? "").trim();
+    if (!from || !to || from === to || !variantIds.has(from) || !variantIds.has(to)) continue;
+    const label = typeof e?.label === "string" ? e.label.trim() : "";
+    const id =
+      (typeof e?.id === "string" && e.id.trim()) || `${from}->${to}${label ? ":" + label : ""}`;
+    if (seenEdges.has(id)) continue;
+    seenEdges.add(id);
+    edges.push({ id, from, to, label });
+  }
+  const groups: GraphGroup[] = [];
+  if (Array.isArray(raw.groups)) {
+    const seenGroups = new Set<string>();
+    for (const g of raw.groups) {
+      const id = typeof g?.id === "string" ? g.id.trim() : "";
+      const label = (typeof g?.label === "string" && g.label.trim()) || id;
+      if (!id || seenGroups.has(id)) continue;
+      seenGroups.add(id);
+      groups.push({ id, label });
+    }
+  }
   const shortcuts = { ...defaultKeys };
   for (const key of Object.keys(defaultKeys) as Action[]) {
     const value = raw.shortcuts === false ? null : raw.shortcuts?.[key];
@@ -345,7 +472,7 @@ export function parseConfig(raw: ConfigInput): Config {
     else if (typeof value === "string") shortcuts[key] = value.toLowerCase();
   }
   return {
-    project: raw.project?.trim() || (raw.variants ? "Workspace" : "Tally"),
+    project: raw.project?.trim() || (raw.variants || raw.nodes ? "Workspace" : "Tally"),
     viewport,
     variants,
     shortcuts,
@@ -354,6 +481,11 @@ export function parseConfig(raw: ConfigInput): Config {
     feedbackResolutions: Array.isArray(raw.feedbackResolutions)
       ? raw.feedbackResolutions
       : undefined,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(groups.length ? { groups } : {}),
+    ...(edges.length ? { edges } : {}),
+    ...(options?.specSlug ? { specSlug: options.specSlug } : {}),
   };
 }
 export const emptyView = { scroll: { x: 0, y: 0 }, href: "" };
@@ -428,6 +560,47 @@ function migratePreviewDefaults(board: Board, config: Config): Board {
   });
   return { ...board, variants, marks, previewDefaultsRevision: previous.revision };
 }
+export function reconcileGraphSpec(board: Board, config: Config): Board {
+  if (!config.specSlug) return board;
+  const existingById = new Map(board.variants.map((v) => [v.id, v]));
+  let changed = board.variants.length !== config.variants.length;
+  const nextVariants = config.variants.map((specV, idx) => {
+    const prev = existingById.get(specV.id);
+    if (!prev) {
+      changed = true;
+      return specV;
+    }
+    const merged: Variant = {
+      ...prev,
+      id: specV.id,
+      name: specV.name,
+      url: specV.url,
+      ...(specV.group !== undefined ? { group: specV.group } : {}),
+      ...(specV.source !== undefined ? { source: specV.source } : {}),
+      ...(specV.kind !== undefined ? { kind: specV.kind } : {}),
+      ...(specV.viewport !== undefined ? { viewport: specV.viewport } : {}),
+      ...(specV.colorScheme !== undefined ? { colorScheme: specV.colorScheme } : {}),
+    };
+    if (
+      board.variants[idx]?.id !== merged.id ||
+      prev.name !== merged.name ||
+      prev.url !== merged.url ||
+      prev.group !== merged.group ||
+      prev.source !== merged.source ||
+      prev.kind !== merged.kind
+    ) {
+      changed = true;
+    }
+    return merged;
+  });
+  if (!changed) return board;
+  const nextIds = new Set(nextVariants.map((v) => v.id));
+  return {
+    ...board,
+    variants: nextVariants,
+    preferred: board.preferred && nextIds.has(board.preferred) ? board.preferred : null,
+  };
+}
 export function loadBoard(key: string, config: Config, raw?: string | null): Board {
   try {
     const board = JSON.parse(
@@ -440,7 +613,9 @@ export function loadBoard(key: string, config: Config, raw?: string | null): Boa
       board.marks.every(
         (m) =>
           m &&
-          (m.variant === null || board.variants.some((v) => v.id === m.variant)) &&
+          (config.specSlug ||
+            m.variant === null ||
+            board.variants.some((v) => v.id === m.variant)) &&
           m.kind in names &&
           m.start &&
           m.end &&
@@ -451,8 +626,9 @@ export function loadBoard(key: string, config: Config, raw?: string | null): Boa
         board.preferred && !board.variants.some((v) => v.id === board.preferred)
           ? { ...board, preferred: null }
           : board;
+      const specMerged = reconcileGraphSpec(migratePreviewDefaults(normalized, config), config);
       return reconcileFeedback(
-        migratePreviewDefaults(normalized, config),
+        specMerged,
         key,
         config.viewport,
         config.feedbackResolutions,

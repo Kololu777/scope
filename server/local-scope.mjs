@@ -4,7 +4,6 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { build, preview } from "vite";
 import { createAgentBridge } from "./agent-bridge.mjs";
-import { listLocalArtifacts } from "./local-artifacts.mjs";
 
 const runtime = resolve(".scope-local");
 const pointer = join(runtime, "current");
@@ -56,6 +55,7 @@ if (command === "publish") {
   }
   const bridge = createAgentBridge({
     rootDir: join(runtime, "handoff"),
+    artifactsDir: join(runtime, "artifacts"),
     boardsDir: join(runtime, "boards", "review"),
   });
   const server = await preview({
@@ -81,15 +81,7 @@ if (command === "publish") {
           server.middlewares.use(async (req, res, next) => {
             try {
               const url = new URL(req.url ?? "/", "http://127.0.0.1");
-              if (req.method === "GET" && url.pathname === "/api/artifacts") {
-                const artifacts = await listLocalArtifacts(join(runtime, "artifacts"));
-                res.statusCode = 200;
-                res.setHeader("Content-Type", "application/json; charset=utf-8");
-                res.setHeader("Cache-Control", "no-cache");
-                res.end(JSON.stringify({ artifacts }));
-                return;
-              }
-              // Saved Claude artifacts stay outside releases, so they survive every publish.
+              // Saved artifacts stay outside releases, so they survive every publish.
               if (url.pathname.startsWith("/artifacts/")) {
                 const artifactsRoot = join(runtime, "artifacts");
                 const subPath = decodeURIComponent(url.pathname.slice("/artifacts".length));
@@ -97,25 +89,28 @@ if (command === "publish") {
                 if (boardMatch) {
                   const name = boardMatch[1];
                   const dir = join(artifactsRoot, name);
-                  const cfgStat =
-                    dir.startsWith(artifactsRoot + sep) &&
-                    (await stat(join(dir, "scope.config.json")).catch(() => null));
-                  if (cfgStat && cfgStat.isFile()) {
-                    const html = await readFile(join(dir, "index.html"), "utf8").catch(() => null);
-                    if (html === null || html.includes("data-scope-app")) {
-                      const target = new URL("/", "http://127.0.0.1");
-                      target.searchParams.set(
-                        "config",
-                        `/artifacts/${encodeURIComponent(name)}/scope.config.json`,
+                  if (dir.startsWith(artifactsRoot + sep)) {
+                    for (const cfgName of ["scope.graph.json", "scope.config.json"]) {
+                      const cfgStat = await stat(join(dir, cfgName)).catch(() => null);
+                      if (!cfgStat?.isFile()) continue;
+                      const html = await readFile(join(dir, "index.html"), "utf8").catch(
+                        () => null,
                       );
-                      for (const [k, v] of url.searchParams) {
-                        if (k !== "config") target.searchParams.set(k, v);
+                      if (html === null || html.includes("data-scope-app")) {
+                        const target = new URL("/", "http://127.0.0.1");
+                        target.searchParams.set(
+                          "config",
+                          `/artifacts/${encodeURIComponent(name)}/${cfgName}`,
+                        );
+                        for (const [k, v] of url.searchParams) {
+                          if (k !== "config") target.searchParams.set(k, v);
+                        }
+                        res.statusCode = 302;
+                        res.setHeader("Cache-Control", "no-cache");
+                        res.setHeader("Location", target.pathname + target.search);
+                        res.end();
+                        return;
                       }
-                      res.statusCode = 302;
-                      res.setHeader("Cache-Control", "no-cache");
-                      res.setHeader("Location", target.pathname + target.search);
-                      res.end();
-                      return;
                     }
                   }
                 }

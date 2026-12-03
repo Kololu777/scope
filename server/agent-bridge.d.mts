@@ -6,6 +6,7 @@ export function createAgentBridge(options?: {
   rootDir?: string;
   runtimeDir?: string;
   snapshotsDir?: string;
+  artifactsDir?: string;
   boardsDir?: string | null;
 }): {
   middleware: (

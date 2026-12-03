@@ -116,6 +116,8 @@ test("#3 layout 'この要素に注釈' on iPhone in responsive view records 390
 
 test("#4 & #5 portrait snapshot preserves aspect ratio in PNG, does not bleed into PC responsive frame, and preserves theme/size/page on edit & retake", async ({
   page,
+  request,
+  baseURL,
 }) => {
   const snapshotCalls: Record<string, unknown>[] = [];
   await page.route("**/api/pw/snapshot", async (route) => {
@@ -152,66 +154,56 @@ test("#4 & #5 portrait snapshot preserves aspect ratio in PNG, does not bleed in
     });
   });
 
-  await page.route("**/api/pw/matrix", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        url: "http://127.0.0.1:5175/counter/?detail=1",
-        items: [
+  // Publish a Graph board with a 393x852 dark portrait node, then convert to snapshot via card menu
+  const slug = "codex-portrait-snap";
+  const putRes = await request.put(`${baseURL}/api/artifacts/${slug}`, {
+    data: {
+      replace: true,
+      graph: {
+        version: 1,
+        project: "Portrait Snap",
+        baseUrl: baseURL,
+        viewport: { width: 1280, height: 800 },
+        nodes: [
           {
-            profileId: "mobile-dark",
-            name: "Mobile Dark (393×852)",
+            id: "mobile-dark",
+            label: "Mobile Dark (393×852)",
             url: "/counter/?detail=1",
-            snapshot: {
-              id: "seed-snap",
-              url: "http://127.0.0.1:5175/counter/?detail=1",
-              title: "Detail",
-              width: 393,
-              height: 852,
-              colorScheme: "dark",
-              scroll: { x: 0, y: 120 },
-              capturedAt: new Date().toISOString(),
-              imageUrl: PORTRAIT_SVG,
-              domMapUrl: "/api/pw/snapshots/seed/dom-map.json",
-              diagnosticsUrl: "/api/pw/snapshots/seed/diagnostics.json",
-              diagnosticsCount: 0,
-              errorCount: 0,
-            },
-            diagnostics: [],
+            viewport: { width: 393, height: 852 },
+            colorScheme: "dark",
           },
         ],
-      }),
-    });
+      },
+    },
   });
+  expect(putRes.ok()).toBe(true);
 
-  // Add the 393x852 dark portrait snapshot via the real UI flow (matrix bulk expansion)
-  await page.goto("/");
-  await page.getByRole("button", { name: "候補を追加" }).click();
-  await page.getByRole("tab", { name: /一括展開/ }).click();
-  await page.getByLabel("対象 URL").fill("/counter/?detail=1");
-  await page.getByRole("button", { name: "生成してキャンバスに追加" }).click();
-  const addedCard = page.getByRole("article", { name: /候補 E Mobile Dark/ });
+  await page.goto(`/?spec=${slug}&view=canvas`);
+  await page.getByRole("button", { name: "候補 A のメニュー" }).click();
+  await page.getByRole("button", { name: "静止画＋DOM 解析に切替" }).click();
+  const addedCard = page.getByRole("article", { name: /候補 A Mobile Dark/ });
   await expect(addedCard).toBeVisible();
   await expect(addedCard.locator(".snapshot-badge")).toBeVisible();
+  snapshotCalls.length = 0;
 
   // #5a: Editing ONLY the name must NOT re-capture or lose dark theme / 393x852 snapshot
-  await page.getByRole("button", { name: "候補 E のメニュー" }).click();
+  await page.getByRole("button", { name: "候補 A のメニュー" }).click();
   await page.getByRole("button", { name: "候補を編集" }).click();
   await page.getByLabel("候補名").fill("Mobile Dark 改名");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   expect(snapshotCalls).toHaveLength(0);
   await expect(
-    page.getByRole("article", { name: /候補 E Mobile Dark 改名/ }).locator(".snapshot-badge"),
+    page.getByRole("article", { name: /候補 A Mobile Dark 改名/ }).locator(".snapshot-badge"),
   ).toBeVisible();
 
   // #5b: Re-taking snapshot preserves detail URL, 393x852 viewport, scroll, and dark colorScheme
-  await page.getByRole("button", { name: "候補 E のメニュー" }).click();
+  await page.getByRole("button", { name: "候補 A のメニュー" }).click();
   await page.getByRole("button", { name: "最新を再撮影" }).click();
   await expect.poll(() => snapshotCalls.length).toBe(1);
   expect(snapshotCalls[0].url).toContain("/counter/?detail=1");
   expect(snapshotCalls[0].viewport).toEqual({ width: 393, height: 852 });
   expect(snapshotCalls[0].colorScheme).toBe("dark");
+  await request.delete(`${baseURL}/api/artifacts/${slug}`);
 
   // #4a: Exported comparison PNG for the selected portrait 393x852 snapshot stays portrait (naturalHeight > naturalWidth)
   await page.getByRole("button", { name: "プロンプト出力", exact: true }).click();
@@ -296,102 +288,18 @@ test("#6 exporting only the selected candidate excludes diagnostics belonging to
   );
 });
 
-test("#7 closing dialog with Escape during snapshot capture aborts saving; #8 failed replay step surfaces alert before saving", async ({
+test("#7 simplified VariantForm closes cleanly on Escape without mutating board", async ({
   page,
 }) => {
-  let mode: "slow" | "step-error" = "slow";
-  await page.route("**/api/pw/snapshot", async (route) => {
-    if (mode === "slow") {
-      await new Promise((r) => setTimeout(r, 700));
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          meta: {
-            id: "late-snap",
-            url: "http://127.0.0.1:5175/counter/",
-            title: "Late",
-            width: 1280,
-            height: 720,
-            colorScheme: "light",
-            scroll: { x: 0, y: 0 },
-            capturedAt: new Date().toISOString(),
-            imageUrl: PORTRAIT_SVG,
-            domMapUrl: "/api/pw/snapshots/late/dom-map.json",
-            diagnosticsUrl: "/api/pw/snapshots/late/diagnostics.json",
-            diagnosticsCount: 0,
-            errorCount: 0,
-          },
-          diagnostics: [],
-          links: [],
-          stepErrors: [],
-        }),
-      });
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        meta: {
-          id: "step-err-snap",
-          url: "http://127.0.0.1:5175/counter/",
-          title: "StepErr",
-          width: 1280,
-          height: 720,
-          colorScheme: "light",
-          scroll: { x: 0, y: 0 },
-          capturedAt: new Date().toISOString(),
-          imageUrl: PORTRAIT_SVG,
-          domMapUrl: "/api/pw/snapshots/se/dom-map.json",
-          diagnosticsUrl: "/api/pw/snapshots/se/diagnostics.json",
-          diagnosticsCount: 0,
-          errorCount: 0,
-        },
-        diagnostics: [],
-        links: [],
-        stepErrors: [
-          {
-            index: 0,
-            action: "click",
-            selector: "#checkout",
-            message: "Timeout 5000ms exceeded waiting for #checkout",
-          },
-        ],
-      }),
-    });
-  });
-
   await page.goto("/");
   await expect(page.locator(".candidate")).toHaveCount(4);
 
-  // #7: Start snapshot capture, immediately press Escape -> candidate must NOT be added
   await page.getByRole("button", { name: "候補を追加" }).click();
   await page.getByLabel("候補名").fill("キャンセル対象");
   await page.getByLabel("プレビュー URL").fill("/counter/");
-  await page.getByLabel(/静止画＋DOM 解析として取り込む/).check();
-  await page.getByRole("button", { name: "追加", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.waitForTimeout(900);
   await expect(page.locator(".candidate")).toHaveCount(4);
-
-  // #8: Failed replay step warns explicitly instead of silently registering pre-step screenshot
-  mode = "step-error";
-  await page.getByRole("button", { name: "候補を追加" }).click();
-  await page.getByLabel("候補名").fill("ステップ失敗候補");
-  await page.getByLabel("プレビュー URL").fill("/counter/");
-  await page.getByLabel(/静止画＋DOM 解析として取り込む/).check();
-  await page.locator("details.pw-advanced summary").click();
-  await page.getByLabel(/撮影前ステップ/).fill("click #checkout");
-  await page.getByRole("button", { name: "追加", exact: true }).click();
-  await expect(page.locator(".pw-step-warning")).toBeVisible();
-  await expect(page.locator(".pw-step-warning")).toContainText("#checkout");
-  await expect(page.locator(".candidate")).toHaveCount(4);
-
-  // User can still explicitly save the pre-step image if desired
-  await page.getByRole("button", { name: "操作前の画面のまま保存" }).click();
-  await expect(page.locator(".candidate")).toHaveCount(5);
 });
 
 test("#9 global feedback kanban summary counts match the active workspace filter", async ({

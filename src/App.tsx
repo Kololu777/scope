@@ -1,14 +1,6 @@
 import { useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import {
-  Focus,
-  GitBranch,
-  Layers2,
-  LayoutGrid,
-  MonitorSmartphone,
-  Move,
-  RotateCcw,
-} from "lucide-react";
+import { Focus, GitBranch, LayoutGrid, MonitorSmartphone, Move, RotateCcw } from "lucide-react";
 import { GridZoom } from "./components/board/GridZoom";
 import { WorkspaceView } from "./components/common/WorkspaceView";
 import { BoardHeader } from "./components/board/BoardHeader";
@@ -105,7 +97,6 @@ function BoardApp() {
   const toggleShowFlowLines = useBoardStore((s) => s.toggleShowFlowLines);
   const autoArrangeCanvas = useBoardStore((s) => s.autoArrangeCanvas);
   const resetCanvasPositions = useBoardStore((s) => s.resetCanvasPositions);
-  const setModal = useBoardStore((s) => s.setModal);
   const setDisplayScale = useBoardStore((s) => s.setDisplayScale);
   const toggleAnnotate = useBoardStore((s) => s.toggleAnnotate);
   const activate = useBoardStore((s) => s.activate);
@@ -227,16 +218,6 @@ function BoardApp() {
                           <span className="ctrl-label">初期配置に戻す</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn canvas-flow-btn"
-                        aria-label="複数ルート追加"
-                        title="/home, /work など複数ルートを一括で無限キャンバスに追加"
-                        onClick={() => setModal({ type: "variant", variant: null, bulk: true })}
-                      >
-                        <Layers2 size={15} />
-                        <span className="ctrl-label">複数ルート追加</span>
-                      </button>
                     </>
                   )}
                 </>

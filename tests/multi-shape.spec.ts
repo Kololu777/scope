@@ -353,6 +353,56 @@ test("rectangle comment editor stays beside the latest rectangle across multiple
   const besideLeft = Math.abs(editor2.x + editor2.width - shape2.x) < 24;
   const besideRight = Math.abs(editor2.x - (shape2.x + shape2.width)) < 24;
   expect(besideLeft || besideRight).toBe(true);
+
+  // Resize box 2 via its corner handle -> editor stays beside box 2 instead of jumping to dock fallback
+  const se2 = (await page.locator('.shape[data-part="1"] [data-handle="se"]').boundingBox())!;
+  await page.mouse.move(se2.x + se2.width / 2, se2.y + se2.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(se2.x + se2.width / 2 + 28, se2.y + se2.height / 2 + 20, { steps: 6 });
+  await page.mouse.up();
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveAttribute("data-layout", "edge");
+  const shape2Resized = (await page.locator('.shape[data-part="1"]').boundingBox())!;
+  const editorAfterResize2 = (await editor.boundingBox())!;
+  const besideLeft2 =
+    Math.abs(editorAfterResize2.x + editorAfterResize2.width - shape2Resized.x) < 24;
+  const besideRight2 =
+    Math.abs(editorAfterResize2.x - (shape2Resized.x + shape2Resized.width)) < 24;
+  expect(besideLeft2 || besideRight2).toBe(true);
+  expect(Math.abs(editorAfterResize2.y - shape2Resized.y)).toBeLessThan(24);
+
+  // Resize box 1 via its corner handle -> editor still stays anchored beside box 2 (no dock fallback)
+  const se1 = (await page.locator('.shape[data-part="0"] [data-handle="se"]').boundingBox())!;
+  await page.mouse.move(se1.x + se1.width / 2, se1.y + se1.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(se1.x + se1.width / 2 + 20, se1.y + se1.height / 2 + 16, { steps: 6 });
+  await page.mouse.up();
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveAttribute("data-layout", "edge");
+  const editorAfterResize1 = (await editor.boundingBox())!;
+  const besideLeft1 =
+    Math.abs(editorAfterResize1.x + editorAfterResize1.width - shape2Resized.x) < 24;
+  const besideRight1 =
+    Math.abs(editorAfterResize1.x - (shape2Resized.x + shape2Resized.width)) < 24;
+  expect(besideLeft1 || besideRight1).toBe(true);
+  expect(Math.abs(editorAfterResize1.y - shape2Resized.y)).toBeLessThan(24);
+
+  // Move box 2 via interior drag -> editor follows box 2 cleanly
+  await page.mouse.move(
+    shape2Resized.x + shape2Resized.width * 0.5,
+    shape2Resized.y + shape2Resized.height * 0.5,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    shape2Resized.x + shape2Resized.width * 0.5,
+    shape2Resized.y + shape2Resized.height * 0.5 + 80,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+  await expect(editor).toBeVisible();
+  const shape2Moved = (await page.locator('.shape[data-part="1"]').boundingBox())!;
+  const editorAfterMove2 = (await editor.boundingBox())!;
+  expect(Math.abs(editorAfterMove2.y - shape2Moved.y)).toBeLessThan(24);
 });
 
 test("unified grammar across ellipse, arrow handles, and comment pin callouts (without text tool)", async ({

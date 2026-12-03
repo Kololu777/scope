@@ -15,6 +15,33 @@ export type FlowEdge = {
   label: string;
 };
 
+export function mergeFlowEdges(
+  variants: Variant[],
+  declared: FlowEdge[] | undefined,
+  discovered: FlowEdge[],
+): FlowEdge[] {
+  const ids = new Set(variants.map((v) => v.id));
+  const out: FlowEdge[] = [];
+  const seenPairs = new Set<string>();
+  const seenIds = new Set<string>();
+  for (const e of declared ?? []) {
+    if (!ids.has(e.from) || !ids.has(e.to) || e.from === e.to) continue;
+    if (seenIds.has(e.id)) continue;
+    seenIds.add(e.id);
+    seenPairs.add(`${e.from}->${e.to}`);
+    out.push(e);
+  }
+  for (const e of discovered) {
+    if (!ids.has(e.from) || !ids.has(e.to) || e.from === e.to) continue;
+    const pair = `${e.from}->${e.to}`;
+    if (seenPairs.has(pair) || seenIds.has(e.id)) continue;
+    seenPairs.add(pair);
+    seenIds.add(e.id);
+    out.push(e);
+  }
+  return out;
+}
+
 export type ParsedRoutes = {
   items: RouteEntry[];
   invalid: string[];

@@ -1,6 +1,6 @@
 import { Rect, Size } from "./geometry";
 import { capture, pageView } from "./inspect";
-import { captureFrame, localWindow, readView } from "./frame-api";
+import { captureFrame, isElectronDesktop, localWindow, readView } from "./frame-api";
 import { pwCapture } from "./pwClient";
 import { isOuterMark, letter, visibleMark } from "./model";
 import type { Board, DiagnosticItem, Mark, PageView, SnapshotMeta, Variant } from "./model";
@@ -114,7 +114,7 @@ async function resolveSurfaceCapture(opts: {
     }
     try {
       const resolved = new URL(url, location.href).href;
-      const pw = await pwCapture({ url: resolved, viewport, colorScheme });
+      const pw = await pwCapture({ url: resolved, viewport, colorScheme, lightweight: true });
       fallbackDiagnostics.push(...pw.diagnostics);
       fallbackSurfaces.push(label);
       return { source: pw.dataUrl, view: { href: pw.finalUrl, scroll: pw.scroll } };
@@ -122,22 +122,29 @@ async function resolveSurfaceCapture(opts: {
       throw new Error(displayName + " の読み込みを待ってから再度お試しください。");
     }
   }
+  let readOk = false;
+  let readViewResult: PageView | undefined;
   try {
-    const view = await readView(frame);
+    readViewResult = await readView(frame);
+    readOk = true;
     const source = await captureFrame(frame, viewport);
-    return { source, view };
+    return { source, view: readViewResult };
   } catch (e) {
-    if (!autoPlaywrightFallback) {
+    if (!autoPlaywrightFallback || isElectronDesktop()) {
       throw new Error(displayName + " — " + (e instanceof Error ? e.message : String(e)));
     }
     // Transparent fallback: preserve live href/scroll when readable, and notify the user in ExportForm.
     try {
-      const liveView = await quickReadView(frame, url);
+      const liveView =
+        readOk && readViewResult
+          ? readViewResult
+          : { href: new URL(url, location.href).href, scroll: { x: 0, y: 0 } };
       const pw = await pwCapture({
         url: liveView.href,
         viewport,
         scroll: liveView.scroll,
         colorScheme,
+        lightweight: true,
       });
       fallbackDiagnostics.push(...pw.diagnostics);
       fallbackSurfaces.push(label);

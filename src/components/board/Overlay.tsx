@@ -558,27 +558,27 @@ export function Overlay(p: Props) {
     return null;
   })();
 
+  const draftMatchesMark = !!draft && p.marks.some((m) => m.id === draft.id);
   const graphics = (
     <>
-      {p.marks
-        .filter((m) => m.id !== draft?.id)
-        .map((m) => {
-          const v = visibleMark(m, p.view, p.size);
-          const isEdited = m.id === p.editingMarkId;
-          return (
-            v && (
-              <Graphic
-                key={m.id}
-                mark={v}
-                active={isEdited ? !isArrowConnectMode : p.selected === m.id}
-                editableMove={isEdited && isOuterConnectMode}
-                arrowSource={isEdited && isArrowConnectMode}
-                glowPart={isEdited && outerHover ? outerHover.part : null}
-              />
-            )
-          );
-        })}
-      {draft && (
+      {p.marks.map((m) => {
+        const isDraftTarget = draft?.id === m.id;
+        const v = isDraftTarget ? draft : visibleMark(m, p.view, p.size);
+        const isEdited = m.id === p.editingMarkId;
+        return (
+          v && (
+            <Graphic
+              key={m.id}
+              mark={v}
+              active={isEdited ? !isArrowConnectMode : p.selected === m.id}
+              editableMove={!isDraftTarget && isEdited && isOuterConnectMode}
+              arrowSource={!isDraftTarget && isEdited && isArrowConnectMode}
+              glowPart={!isDraftTarget && isEdited && outerHover ? outerHover.part : null}
+            />
+          )
+        );
+      })}
+      {draft && !draftMatchesMark && (
         <Graphic
           mark={draft}
           active={draft.id === p.editingMarkId ? !isArrowConnectMode : draft.id === p.selected}

@@ -31,7 +31,7 @@ import {
   pwVerifyExport,
 } from "../lib/pwClient";
 import { matchesDevice, sameSize, saveDefaultDevices } from "../lib/responsive";
-import { autoFlowLayout, detectFlowEdgesAsync, flowPositions } from "../lib/routes";
+import { autoFlowLayout, detectFlowEdgesAsync, flowPositions, mergeFlowEdges } from "../lib/routes";
 import {
   markBelongsToSurface,
   mergeSurfaceDiagnostics,
@@ -307,7 +307,8 @@ export function createBoardActionsSlice(set: SliceSet, get: SliceGet): BoardActi
       const startEpoch = s.getLayoutEpoch();
       set({ arranging: true });
       void detectFlowEdgesAsync(s.rawBoard.variants, s.refs.frames)
-        .then((edges) => {
+        .then((discovered) => {
+          const edges = mergeFlowEdges(s.rawBoard.variants, s.baseConfig.edges, discovered);
           set({ flowEdges: edges });
           const cur = get();
           if (cur.getLayoutEpoch() !== startEpoch) return;
@@ -350,7 +351,15 @@ export function createBoardActionsSlice(set: SliceSet, get: SliceGet): BoardActi
       const basePositions =
         live.canvasPositions ??
         s.initialPositions ??
-        (s.flowLayout ? flowPositions(live.variants, s.config.viewport) : {});
+        (s.flowLayout
+          ? s.baseConfig.edges?.length
+            ? autoFlowLayout(
+                live.variants,
+                mergeFlowEdges(live.variants, s.baseConfig.edges, []),
+                s.config.viewport,
+              )
+            : flowPositions(live.variants, s.config.viewport)
+          : {});
       s.dispatch(
         { type: "setCanvasPosition", id, at, basePositions },
         { type: "setCanvasPosition", id, at: prevPos },

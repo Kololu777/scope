@@ -338,7 +338,9 @@ export function createPlaywrightWorker(options = {}) {
 
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
-      await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+      await page
+        .waitForLoadState("networkidle", { timeout: opts.lightweight ? 1200 : 4000 })
+        .catch(() => {});
       const stepErrors = await runReplaySteps(page, opts.steps);
       if (opts.scroll && (opts.scroll.x || opts.scroll.y)) {
         await page.evaluate(
@@ -346,29 +348,49 @@ export function createPlaywrightWorker(options = {}) {
           [Math.max(0, Number(opts.scroll.x) || 0), Math.max(0, Number(opts.scroll.y) || 0)],
         );
       }
-      const waitMs = Math.min(3000, Math.max(0, Number(opts.waitMs) || 180));
+      const waitMs = Math.min(
+        3000,
+        Math.max(0, Number(opts.waitMs) || (opts.lightweight ? 80 : 180)),
+      );
       if (waitMs > 0) await page.waitForTimeout(waitMs);
 
-      let inspected = await collectDomMapAndA11y(page);
-      const pngBuffer = await page.screenshot({
-        type: "png",
-        fullPage: Boolean(opts.fullPage),
-      });
-      // If animated/moving elements shifted between DOM collection and screenshot, re-collect once
-      // after screenshot so DOM map matches the captured frame.
-      const postCheck = await collectDomMapAndA11y(page);
-      const drifted =
-        postCheck.domMap?.length === inspected.domMap?.length &&
-        postCheck.domMap?.some((n, i) => {
-          const prev = inspected.domMap[i];
-          return (
-            prev &&
-            prev.selector === n.selector &&
-            (Math.abs(prev.rect.x - n.rect.x) > 2 || Math.abs(prev.rect.y - n.rect.y) > 2)
-          );
+      let inspected;
+      let pngBuffer;
+      if (opts.lightweight) {
+        pngBuffer = await page.screenshot({
+          type: "png",
+          fullPage: Boolean(opts.fullPage),
         });
-      if (drifted) {
-        inspected = postCheck;
+        const meta = await page
+          .evaluate(() => ({
+            href: location.href,
+            title: document.title,
+            scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) },
+          }))
+          .catch(() => ({ href: url, title: "", scroll: { x: 0, y: 0 } }));
+        inspected = { ...meta, domMap: [], links: [], a11y: [] };
+      } else {
+        inspected = await collectDomMapAndA11y(page);
+        pngBuffer = await page.screenshot({
+          type: "png",
+          fullPage: Boolean(opts.fullPage),
+        });
+        // If animated/moving elements shifted between DOM collection and screenshot, re-collect once
+        // after screenshot so DOM map matches the captured frame.
+        const postCheck = await collectDomMapAndA11y(page);
+        const drifted =
+          postCheck.domMap?.length === inspected.domMap?.length &&
+          postCheck.domMap?.some((n, i) => {
+            const prev = inspected.domMap[i];
+            return (
+              prev &&
+              prev.selector === n.selector &&
+              (Math.abs(prev.rect.x - n.rect.x) > 2 || Math.abs(prev.rect.y - n.rect.y) > 2)
+            );
+          });
+        if (drifted) {
+          inspected = postCheck;
+        }
       }
       const pngDims =
         pngBuffer.length >= 24 && pngBuffer[0] === 0x89 && pngBuffer[1] === 0x50

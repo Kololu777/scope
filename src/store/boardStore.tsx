@@ -20,7 +20,7 @@ import {
   type FeedbackResolution,
 } from "../lib/releasedFeedback";
 import { deviceCatalog } from "../lib/responsive";
-import { detectFlowEdgesAsync } from "../lib/routes";
+import { detectFlowEdgesAsync, mergeFlowEdges } from "../lib/routes";
 import { collectVariantSnapshots } from "../lib/surface";
 import { createBoardActionsSlice } from "./boardActionsSlice";
 import { computeDerived } from "./derived";
@@ -258,15 +258,21 @@ function BoardRuntimeEffects({ store }: { store: BoardStore }) {
       const token = ++flowToken.current;
       const state = store.getState();
       void detectFlowEdgesAsync(state.board.variants, state.refs.frames).then((edges) => {
-        if (token === flowToken.current) store.getState().setFlowEdges(edges);
+        if (token === flowToken.current) {
+          store
+            .getState()
+            .setFlowEdges(mergeFlowEdges(state.board.variants, state.baseConfig.edges, edges));
+        }
       });
     };
     rescan();
     const t1 = window.setTimeout(rescan, 350);
     const t2 = window.setTimeout(rescan, 1100);
+    const t3 = window.setTimeout(rescan, 2400);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(t3);
     };
   }, [normalizedView, responsiveCanvas, showFlowLines, flowScanTick, variants, store]);
 

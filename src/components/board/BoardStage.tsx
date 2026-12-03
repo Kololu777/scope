@@ -5,7 +5,7 @@ import type { CSSProperties, PointerEvent } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
 import { nextMarkNumber, type Point } from "../../lib/model";
 import { cardWidth, surfaceCanvasLayout, type Camera } from "../../lib/canvas-layout";
-import { flowPositions, type FlowEdge } from "../../lib/routes";
+import { autoFlowLayout, flowPositions, mergeFlowEdges, type FlowEdge } from "../../lib/routes";
 import { useBoardStore } from "../../store/boardStore";
 import type { BoardView } from "../../store/types";
 import { CanvasInk, type CanvasInkProps } from "./CanvasInk";
@@ -144,6 +144,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
   const board = useBoardStore((s) => s.board);
   const visibleMarks = useBoardStore((s) => s.visibleMarks);
   const initialPositions = useBoardStore((s) => s.initialPositions);
+  const baseConfigEdges = useBoardStore((s) => s.baseConfig.edges);
   const flowLayout = useBoardStore((s) => s.flowLayout);
   const showFlowLines = useBoardStore((s) => s.showFlowLines);
   const rawFlowEdges = useBoardStore((s) => s.flowEdges);
@@ -179,7 +180,15 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
     ? undefined
     : (board.canvasPositions ??
       initialPositions ??
-      (flowLayout ? flowPositions(board.variants, size) : undefined));
+      (flowLayout
+        ? baseConfigEdges?.length
+          ? autoFlowLayout(
+              board.variants,
+              mergeFlowEdges(board.variants, baseConfigEdges, []),
+              size,
+            )
+          : flowPositions(board.variants, size)
+        : undefined));
   const flowEdges = !isResponsiveCanvas && showFlowLines ? rawFlowEdges : [];
 
   const adding = modal?.type === "mark" ? (modal.adding ?? null) : null;

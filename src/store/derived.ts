@@ -16,6 +16,7 @@ import type { BoardDerivedState, BoardView, DraftSnapshot, Modal } from "./types
 export function inspectCapabilityLabel(cap: InspectCapability, short = false): string {
   if (cap.state === "ready") {
     if (cap.source === "snapshot") return short ? "DOM マップ" : "静止画DOMマップ";
+    if (cap.source === "electron") return short ? "Electron 接続" : "Electron 接続済";
     if (cap.source === "bridge") return short ? "ブリッジ接続" : "ブリッジ接続済";
     return "同一オリジン";
   }

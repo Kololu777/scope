@@ -26,6 +26,11 @@ import {
   sendSafeFile,
   writeSse,
 } from "./http-utils.mjs";
+import {
+  deleteLocalArtifact,
+  listLocalArtifacts,
+  publishLocalArtifact,
+} from "./local-artifacts.mjs";
 import { createPlaywrightWorker } from "./pw-worker.mjs";
 import { attachWebSocketPath } from "./ws-server.mjs";
 
@@ -60,6 +65,7 @@ export function createAgentBridge(options = {}) {
   const exportsDir = join(rootDir, "exports");
   const updatesFile = join(rootDir, "updates.json");
   const runtimeDir = resolve(options.runtimeDir ?? dirname(rootDir));
+  const artifactsDir = resolve(options.artifactsDir ?? join(runtimeDir, "artifacts"));
   const boardStore = createBoardStore({ boardsDir: options.boardsDir });
   const registryStore = createAgentRegistryStore({ rootDir });
 
@@ -509,6 +515,7 @@ export function createAgentBridge(options = {}) {
         colorScheme: body.colorScheme,
         waitMs: body.waitMs,
         steps: body.steps,
+        lightweight: body.lightweight === true,
       });
       sendJson(res, 200, captured);
       return true;
@@ -1286,12 +1293,51 @@ export function createAgentBridge(options = {}) {
     return false;
   }
 
+  async function handleArtifactsRoute(method, path, req, res) {
+    if (method === "GET" && path === "/api/artifacts") {
+      if (!isAllowedBrowserGet(req)) {
+        sendJson(res, 403, { error: "Forbidden origin" });
+        return true;
+      }
+      const artifacts = await listLocalArtifacts(artifactsDir);
+      sendJson(res, 200, { artifacts });
+      return true;
+    }
+
+    if (method === "PUT" && path.startsWith("/api/artifacts/")) {
+      const slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      const body = await readJsonBody(req);
+      const result = await publishLocalArtifact(artifactsDir, slug, body);
+      const origin = requestOrigin(req);
+      broadcastWs({ type: "artifact:updated", slug: result.slug });
+      sendJson(res, 200, {
+        ok: true,
+        ...result,
+        url: origin + result.boardPath,
+      });
+      return true;
+    }
+
+    if (method === "DELETE" && path.startsWith("/api/artifacts/")) {
+      const slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      const deleted = await deleteLocalArtifact(artifactsDir, slug);
+      if (deleted) {
+        broadcastWs({ type: "artifact:deleted", slug });
+      }
+      sendJson(res, deleted ? 200 : 404, { ok: deleted, slug });
+      return true;
+    }
+
+    return false;
+  }
+
   async function middleware(req, res, next) {
     const rawUrl = req.url ?? "/";
     if (
       !rawUrl.startsWith("/api/agent") &&
       !rawUrl.startsWith("/api/board") &&
-      !rawUrl.startsWith("/api/pw")
+      !rawUrl.startsWith("/api/pw") &&
+      !rawUrl.startsWith("/api/artifacts")
     )
       return next();
     const url = new URL(rawUrl, "http://127.0.0.1");
@@ -1304,7 +1350,9 @@ export function createAgentBridge(options = {}) {
     }
 
     try {
-      if (path.startsWith("/api/pw")) {
+      if (path.startsWith("/api/artifacts")) {
+        if (await handleArtifactsRoute(method, path, req, res)) return;
+      } else if (path.startsWith("/api/pw")) {
         if (await handlePwRoute(method, path, req, res)) return;
       } else if (path.startsWith("/api/board")) {
         if (await handleBoardRoute(method, path, req, res)) return;

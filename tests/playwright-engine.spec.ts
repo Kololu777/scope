@@ -242,12 +242,9 @@ test.describe("Playwright Engine formal invariants & endpoints", () => {
     await page.keyboard.press("Control+Shift+z");
     await expect(page.locator(".snapshot-badge")).toHaveCount(0);
 
-    // 3. New Workspace native capture mode selector
+    // 3. New Workspace stays focused on single URL creation (multi-screen graphs use scope.graph.json)
     await page.goto("/?workspaces&new=1");
-    const modeSelect = page.getByLabel("取り込み方法");
-    await expect(modeSelect).toBeVisible();
-    await expect(modeSelect).toHaveValue("live");
-    await modeSelect.selectOption("matrix");
-    await expect(modeSelect).toHaveValue("matrix");
+    await expect(page.getByLabel("取り込み方法")).toHaveCount(0);
+    await expect(page.getByText("scope.graph.json")).toBeVisible();
   });
 });

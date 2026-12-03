@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { localWindow, readView } from "../lib/frame-api";
+import { isElectronDesktop, localWindow, readView } from "../lib/frame-api";
 import {
   createDoubleRightClickHandler,
   listenForViewChanges,
@@ -140,20 +140,33 @@ export function usePreviewBridge({
       win.addEventListener("contextmenu", createDoubleRightClickHandler(win, toggle), options);
     }
     if (!win && loadedCurrent) {
-      el.contentWindow?.postMessage(
-        { channel: "scope:bind-toggle", key: latest.current.toggleKey },
-        origin,
-      );
-      void readView(el)
-        .then((v) => {
-          if (scope.signal.aborted) return;
-          latest.current.onView(v);
-          reportCap({ state: "ready", source: "bridge" });
-        })
-        .catch(() => {
-          if (scope.signal.aborted) return;
-          reportCap({ state: "unavailable", source: null });
-        });
+      if (isElectronDesktop()) {
+        void readView(el)
+          .then((v) => {
+            if (scope.signal.aborted) return;
+            latest.current.onView(v);
+            reportCap({ state: "ready", source: "electron" });
+          })
+          .catch(() => {
+            if (scope.signal.aborted) return;
+            reportCap({ state: "unavailable", source: null });
+          });
+      } else {
+        el.contentWindow?.postMessage(
+          { channel: "scope:bind-toggle", key: latest.current.toggleKey },
+          origin,
+        );
+        void readView(el)
+          .then((v) => {
+            if (scope.signal.aborted) return;
+            latest.current.onView(v);
+            reportCap({ state: "ready", source: "bridge" });
+          })
+          .catch(() => {
+            if (scope.signal.aborted) return;
+            reportCap({ state: "unavailable", source: null });
+          });
+      }
     }
     if (win) listenForViewChanges(win, update, scope.signal);
     window.addEventListener("message", msg, options);

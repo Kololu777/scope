@@ -31,7 +31,12 @@ async function openBoard() {
   const ancestors = scopeAncestors(),
     depth = ancestors.length;
   const review = params.get("review");
-  const configParam = params.get("config")?.trim() ?? "";
+  const specParam = params.get("spec")?.trim() ?? "";
+  const configParam =
+    params.get("config")?.trim() ||
+    (specParam && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(specParam)
+      ? `/artifacts/${encodeURIComponent(specParam)}/scope.graph.json`
+      : "");
   const artifactParam = params.get("artifact")?.trim() ?? "";
   const id =
     params.get("workspace") ??
@@ -40,7 +45,7 @@ async function openBoard() {
       ? "config-" +
         (configParam
           .split("/")
-          .filter((part) => part && part !== "scope.config.json")
+          .filter((part) => part && part !== "scope.config.json" && part !== "scope.graph.json")
           .pop() ?? "custom")
       : artifactParam
         ? "artifact-" + artifactParam
@@ -73,7 +78,16 @@ async function openBoard() {
     !externalConfig &&
     (res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html")));
   if (!res.ok && !missing) throw new Error(`${configUrl} を読み込めませんでした。`);
-  const parsedConfig = parseConfig(missing ? {} : await res.json());
+  const specSlugMatch = externalConfig
+    ? /^\/artifacts\/([^/]+)\/(?:scope\.graph|scope\.config|board\.config)\.json$/.exec(
+        configUrl.split("?")[0],
+      )
+    : null;
+  const specSlug = specSlugMatch ? decodeURIComponent(specSlugMatch[1]) : undefined;
+  const parsedConfig = parseConfig(missing ? {} : await res.json(), {
+    baseConfigUrl: externalConfig ? configUrl : undefined,
+    specSlug,
+  });
   let config = parsedConfig;
   if (externalConfig) {
     try {
@@ -103,7 +117,15 @@ async function openBoard() {
     const { App } = await import("./App");
     document.title = config.project + " — Scope";
     root.render(
-      <App config={config} selfReview={false} defaultView={parseInitialView(params.get("view"))} />,
+      <App
+        config={config}
+        selfReview={false}
+        defaultView={
+          parseInitialView(params.get("view")) ??
+          (config.variants.length > 1 ? "canvas" : undefined)
+        }
+        flowLayout={Boolean(config.edges?.length)}
+      />,
     );
     return;
   }

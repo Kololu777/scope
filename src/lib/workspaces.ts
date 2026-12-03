@@ -196,14 +196,16 @@ export function artifactWorkspaces(
 }
 
 export function storageKeyFor(config: Config, selfReview: boolean, customId?: string) {
-  return customId
-    ? "scope.workspace.board.v1." + customId
-    : (selfReview ? "scope.self-review.v1." : "scope.board.v1.") +
-        JSON.stringify([
-          config.project,
-          config.viewport,
-          config.previousPreviewDefaults?.variants ?? config.variants,
-        ]);
+  if (customId) return "scope.workspace.board.v1." + customId;
+  if (config.specSlug) return "scope.spec.v1." + config.specSlug;
+  return (
+    (selfReview ? "scope.self-review.v1." : "scope.board.v1.") +
+    JSON.stringify([
+      config.project,
+      config.viewport,
+      config.previousPreviewDefaults?.variants ?? config.variants,
+    ])
+  );
 }
 
 export async function thumbnail(file: Blob) {

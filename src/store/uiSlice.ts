@@ -5,7 +5,9 @@ import {
   type Mark,
   type PageView,
   type Tool,
+  type Variant,
 } from "../lib/model";
+import { mergeFlowEdges } from "../lib/routes";
 import type { CanvasSurface } from "../lib/surface";
 import { makeMarkModal, stepDraftGeometry } from "./derived";
 import type { BoardInit, BoardStoreState, BoardView, Modal, UiSlice } from "./types";
@@ -36,7 +38,7 @@ export function createUiSlice(
   set: SliceSet,
   get: SliceGet,
   init: BoardInit,
-  initialVariants: { id: string }[],
+  initialVariants: Variant[],
   pendingView: Map<string, unknown> | undefined,
   defaultDeviceId: string,
 ): UiSlice {
@@ -78,7 +80,7 @@ export function createUiSlice(
     color: readPending<string>("color", () => colors[0]),
 
     actualScale: 1,
-    flowEdges: [],
+    flowEdges: mergeFlowEdges(initialVariants, init.baseConfig.edges, []),
     activeDevice: defaultDeviceId,
     viewsBySurface: {},
     pendingConnect: false,
