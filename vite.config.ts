@@ -2,10 +2,11 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { build } from "esbuild";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { createAgentBridge } from "./server/agent-bridge.mjs";
+import { resolveArtifactFile, resolveArtifactRedirect } from "./server/local-artifacts.mjs";
 function clientBridge(): Plugin {
   const bundle = async () =>
     (
@@ -62,49 +63,38 @@ function localArtifacts(): Plugin {
             server.config.server.port === 5175 ||
             Number(process.env.PORT || 0) === 5175 ||
             process.argv.includes("5175");
-          const roots = isTestPort ? [testArtifactsRoot, defaultRoot] : [defaultRoot];
+          // Keep test port 5175 strictly isolated on testArtifactsRoot so deleted/updated test slugs
+          // never leak or mix files from .scope-local/artifacts.
+          const root = isTestPort ? testArtifactsRoot : defaultRoot;
           const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
-          const path = decodeURIComponent(parsed.pathname);
-          const boardMatch = /^\/([^/]+)(?:\/(?:index\.html)?)?$/.exec(path);
-          for (const root of roots) {
-            if (boardMatch) {
-              const name = boardMatch[1];
-              const dir = join(root, name);
-              if (dir.startsWith(root + sep)) {
-                for (const cfgName of ["scope.graph.json", "scope.config.json"]) {
-                  const cfgFile = join(dir, cfgName);
-                  const cfgStat = await stat(cfgFile).catch(() => null);
-                  if (!cfgStat?.isFile()) continue;
-                  const html = await readFile(join(dir, "index.html"), "utf8").catch(() => null);
-                  if (html === null || html.includes("data-scope-app")) {
-                    const target = new URL("/", "http://127.0.0.1");
-                    target.searchParams.set(
-                      "config",
-                      `/artifacts/${encodeURIComponent(name)}/${cfgName}`,
-                    );
-                    for (const [k, v] of parsed.searchParams) {
-                      if (k !== "config") target.searchParams.set(k, v);
-                    }
-                    res.statusCode = 302;
-                    res.setHeader("Cache-Control", "no-cache");
-                    res.setHeader("Location", target.pathname + target.search);
-                    res.end();
-                    return;
-                  }
-                }
-              }
-            }
-            const file = join(root, path.endsWith("/") ? path + "index.html" : path);
-            const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
-            if (found && found.isFile()) {
-              res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
-              res.setHeader("Cache-Control", "no-cache");
-              createReadStream(file).pipe(res);
-              return;
-            }
+          let path: string;
+          try {
+            path = decodeURIComponent(parsed.pathname);
+          } catch {
+            res.statusCode = 400;
+            res.end("Bad Request");
+            return;
           }
-          res.statusCode = 404;
-          res.end("Not found");
+          const redirectTo = await resolveArtifactRedirect(root, path, parsed.searchParams);
+          if (redirectTo) {
+            res.statusCode = 302;
+            res.setHeader("Cache-Control", "no-cache");
+            res.setHeader("Location", redirectTo);
+            res.end();
+            return;
+          }
+          const file = await resolveArtifactFile(root, path);
+          if (!file) {
+            res.statusCode = 404;
+            res.end("Not found");
+            return;
+          }
+          res.setHeader(
+            "Content-Type",
+            types[extname(file).toLowerCase()] ?? "application/octet-stream",
+          );
+          res.setHeader("Cache-Control", "no-cache");
+          createReadStream(file).pipe(res);
         } catch (e) {
           next(e);
         }
@@ -159,11 +149,21 @@ function testDemoFixture(): Plugin {
       server.middlewares.use("/demo", async (req, res, next) => {
         try {
           const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
-          const path = decodeURIComponent(parsed.pathname);
+          let path: string;
+          try {
+            path = decodeURIComponent(parsed.pathname);
+          } catch {
+            res.statusCode = 400;
+            res.end("Bad Request");
+            return;
+          }
           const file = join(root, path === "/" || path.endsWith("/") ? path + "index.html" : path);
           const found = file.startsWith(root + sep) && (await stat(file).catch(() => null));
           if (!found || !found.isFile()) return next();
-          res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
+          res.setHeader(
+            "Content-Type",
+            types[extname(file).toLowerCase()] ?? "application/octet-stream",
+          );
           res.setHeader("Cache-Control", "no-cache");
           createReadStream(file).pipe(res);
         } catch (e) {

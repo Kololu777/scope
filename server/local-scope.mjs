@@ -1,9 +1,25 @@
 // The review origin serves only completed builds. Editing sources or dist cannot change it.
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
 import { build, preview } from "vite";
 import { createAgentBridge } from "./agent-bridge.mjs";
+import { resolveArtifactFile, resolveArtifactRedirect } from "./local-artifacts.mjs";
+
+const ARTIFACT_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+};
 
 const runtime = resolve(".scope-local");
 const pointer = join(runtime, "current");
@@ -84,37 +100,39 @@ if (command === "publish") {
               // Saved artifacts stay outside releases, so they survive every publish.
               if (url.pathname.startsWith("/artifacts/")) {
                 const artifactsRoot = join(runtime, "artifacts");
-                const subPath = decodeURIComponent(url.pathname.slice("/artifacts".length));
-                const boardMatch = /^\/([^/]+)(?:\/(?:index\.html)?)?$/.exec(subPath);
-                if (boardMatch) {
-                  const name = boardMatch[1];
-                  const dir = join(artifactsRoot, name);
-                  if (dir.startsWith(artifactsRoot + sep)) {
-                    for (const cfgName of ["scope.graph.json", "scope.config.json"]) {
-                      const cfgStat = await stat(join(dir, cfgName)).catch(() => null);
-                      if (!cfgStat?.isFile()) continue;
-                      const html = await readFile(join(dir, "index.html"), "utf8").catch(
-                        () => null,
-                      );
-                      if (html === null || html.includes("data-scope-app")) {
-                        const target = new URL("/", "http://127.0.0.1");
-                        target.searchParams.set(
-                          "config",
-                          `/artifacts/${encodeURIComponent(name)}/${cfgName}`,
-                        );
-                        for (const [k, v] of url.searchParams) {
-                          if (k !== "config") target.searchParams.set(k, v);
-                        }
-                        res.statusCode = 302;
-                        res.setHeader("Cache-Control", "no-cache");
-                        res.setHeader("Location", target.pathname + target.search);
-                        res.end();
-                        return;
-                      }
-                    }
-                  }
+                let subPath;
+                try {
+                  subPath = decodeURIComponent(url.pathname.slice("/artifacts".length));
+                } catch {
+                  res.statusCode = 400;
+                  res.end("Bad Request");
+                  return;
                 }
-                return next();
+                const redirectTo = await resolveArtifactRedirect(
+                  artifactsRoot,
+                  subPath,
+                  url.searchParams,
+                );
+                if (redirectTo) {
+                  res.statusCode = 302;
+                  res.setHeader("Cache-Control", "no-cache");
+                  res.setHeader("Location", redirectTo);
+                  res.end();
+                  return;
+                }
+                const file = await resolveArtifactFile(artifactsRoot, subPath);
+                if (!file) {
+                  res.statusCode = 404;
+                  res.end("Not found");
+                  return;
+                }
+                res.setHeader(
+                  "Content-Type",
+                  ARTIFACT_MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+                );
+                res.setHeader("Cache-Control", "no-cache");
+                createReadStream(file).pipe(res);
+                return;
               }
               if (!url.pathname.startsWith("/releases/")) {
                 // Tabs opened before the move from Vite can still lazy-load their original JS.

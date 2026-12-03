@@ -127,7 +127,22 @@ export function applyExtraDiff(mark, diff) {
       if (idx >= 0) extra[idx] = u;
     }
   }
-  if (Array.isArray(diff.added)) {
+  if (Array.isArray(diff.addedEntries) && diff.addedEntries.length) {
+    const existingIds = new Set(extra.map((s) => s?.id).filter(Boolean));
+    const ordered = [...diff.addedEntries]
+      .filter((e) => e && e.shape)
+      .sort((a, b) => (a.index ?? extra.length) - (b.index ?? extra.length));
+    for (const entry of ordered) {
+      const a = entry.shape;
+      if (a.id && existingIds.has(a.id)) continue;
+      const idx =
+        typeof entry.index === "number" && entry.index >= 0 && entry.index <= extra.length
+          ? entry.index
+          : extra.length;
+      extra.splice(idx, 0, a);
+      if (a.id) existingIds.add(a.id);
+    }
+  } else if (Array.isArray(diff.added)) {
     const existingIds = new Set(extra.map((s) => s?.id).filter(Boolean));
     for (const a of diff.added) {
       if (!a) continue;
@@ -302,6 +317,88 @@ export function applyAgentUpdatesCore(board, updates, stamp) {
       : { ...result, appliedAgentUpdates };
   }
   return result;
+}
+
+export function reconcileGraphVariants(board, specVariants) {
+  if (
+    !board ||
+    !Array.isArray(board.variants) ||
+    !Array.isArray(specVariants) ||
+    !specVariants.length
+  ) {
+    return board;
+  }
+  const specSignature = JSON.stringify(
+    specVariants.map((v) => ({
+      id: v.id,
+      name: v.name,
+      url: v.url,
+      group: v.group ?? null,
+      source: v.source ?? null,
+      kind: v.kind ?? null,
+      viewport: v.viewport ?? null,
+      colorScheme: v.colorScheme ?? null,
+    })),
+  );
+  // Only reconcile when the published Graph JSON spec itself changed; never clobber manual user edits
+  // (e.g., renaming a candidate) when the underlying spec signature is unchanged.
+  if (board.specSignature === specSignature) {
+    return board;
+  }
+  const existingById = new Map(board.variants.map((v) => [v.id, v]));
+  let changed = board.variants.length !== specVariants.length;
+  const nextVariants = specVariants.map((specV, idx) => {
+    const prev = existingById.get(specV.id);
+    if (!prev) {
+      changed = true;
+      return specV;
+    }
+    const urlChanged = prev.url !== specV.url;
+    const merged = {
+      ...prev,
+      id: specV.id,
+      name: specV.name,
+      url: specV.url,
+    };
+    if (specV.group !== undefined) merged.group = specV.group;
+    else delete merged.group;
+    if (specV.source !== undefined) merged.source = specV.source;
+    else delete merged.source;
+    if (specV.kind !== undefined) merged.kind = specV.kind;
+    else delete merged.kind;
+    if (specV.viewport !== undefined) merged.viewport = specV.viewport;
+    else delete merged.viewport;
+    if (specV.colorScheme !== undefined) merged.colorScheme = specV.colorScheme;
+    else delete merged.colorScheme;
+    if (urlChanged) {
+      delete merged.snapshot;
+      delete merged.deviceSnapshots;
+    }
+    if (
+      board.variants[idx]?.id !== merged.id ||
+      prev.name !== merged.name ||
+      urlChanged ||
+      prev.group !== merged.group ||
+      prev.source !== merged.source ||
+      prev.kind !== merged.kind ||
+      prev.colorScheme !== merged.colorScheme ||
+      prev.viewport?.width !== merged.viewport?.width ||
+      prev.viewport?.height !== merged.viewport?.height
+    ) {
+      changed = true;
+    }
+    return merged;
+  });
+  const nextIds = new Set(nextVariants.map((v) => v.id));
+  if (!changed) {
+    return { ...board, specSignature };
+  }
+  return {
+    ...board,
+    specSignature,
+    variants: nextVariants,
+    preferred: board.preferred && nextIds.has(board.preferred) ? board.preferred : null,
+  };
 }
 
 export function applyBoardOperation(board, op, options = {}) {
@@ -482,11 +579,19 @@ export function applyBoardOperation(board, op, options = {}) {
       else delete next.canvasPositions;
       return next;
     }
+    case "syncGraphSpec": {
+      if (!Array.isArray(op.variants) || !op.variants.length) return board;
+      const merged = reconcileGraphVariants(board, op.variants);
+      return merged === board ? board : { ...merged, updatedAt: stamp() };
+    }
     case "patchVariant": {
       if (!op.id || !op.patch || typeof op.patch !== "object") return board;
       const old = variants.find((c) => c.id === op.id);
       if (!old) return board;
       const nextVariant = { ...old, ...op.patch };
+      if ("colorScheme" in op.patch && op.patch.colorScheme == null) {
+        delete nextVariant.colorScheme;
+      }
       const nextMarks =
         "url" in op.patch && op.patch.url !== undefined && old.url !== op.patch.url
           ? marks.filter((m) => m.variant !== op.id)

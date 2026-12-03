@@ -20,6 +20,8 @@ function isMissingTargetNoop(board, op) {
 
 export function createBoardStore(options = {}) {
   const dir = options.boardsDir ? resolve(options.boardsDir) : null;
+  const reconcileBoard =
+    typeof options.reconcileBoard === "function" ? options.reconcileBoard : null;
   /** @type {Map<string, { rev: number, board: any, appliedOpIds: string[], clientSeqs: Record<string, number>, snapshotHistory: Set<string> }>} */
   const cache = new Map();
   const loading = new Map();
@@ -103,12 +105,26 @@ export function createBoardStore(options = {}) {
     return enqueueKey(key, async () => {
       const loaded = await loadRecord(profileId, boardKey);
       const existing = cache.get(key) ?? loaded;
-      if (existing) return existing;
+      if (existing) {
+        if (reconcileBoard) {
+          const reconciled = await reconcileBoard(boardKey, existing.board);
+          if (reconciled && reconciled !== existing.board) {
+            const nextRec = { ...existing, rev: existing.rev + 1, board: reconciled };
+            await writeRecordAtomically(key, nextRec);
+            cache.set(key, nextRec);
+            return nextRec;
+          }
+        }
+        return existing;
+      }
       if (!seedBoard || !Array.isArray(seedBoard.variants) || !Array.isArray(seedBoard.marks))
         return null;
+      const initialBoard = reconcileBoard
+        ? (await reconcileBoard(boardKey, seedBoard)) || seedBoard
+        : seedBoard;
       const rec = {
         rev: 0,
-        board: seedBoard,
+        board: initialBoard,
         appliedOpIds: [],
         clientSeqs: {},
         snapshotHistory: new Set(),
@@ -126,15 +142,28 @@ export function createBoardStore(options = {}) {
       if (!rec) {
         if (!seedBoard || !Array.isArray(seedBoard.variants) || !Array.isArray(seedBoard.marks))
           return null;
+        const initialBoard = reconcileBoard
+          ? (await reconcileBoard(boardKey, seedBoard)) || seedBoard
+          : seedBoard;
         rec = {
           rev: 0,
-          board: seedBoard,
+          board: initialBoard,
           appliedOpIds: [],
           clientSeqs: {},
           snapshotHistory: new Set(),
         };
         await writeRecordAtomically(key, rec);
         cache.set(key, rec);
+      }
+
+      // Always reconcile latest Graph JSON spec BEFORE applying edits (TLA+ GraphBoardMerge NoRewindOnSave).
+      let specChanged = false;
+      if (reconcileBoard) {
+        const reconciled = await reconcileBoard(boardKey, rec.board);
+        if (reconciled && reconciled !== rec.board) {
+          rec = { ...rec, board: reconciled };
+          specChanged = true;
+        }
       }
 
       const clientId = typeof meta?.clientId === "string" && meta.clientId ? meta.clientId : "";
@@ -146,14 +175,26 @@ export function createBoardStore(options = {}) {
           : 0;
 
       if (clientId && clientSeq > 0 && clientSeq <= (rec.clientSeqs[clientId] ?? 0)) {
+        if (specChanged) {
+          const syncedRec = { ...rec, rev: rec.rev + 1 };
+          await writeRecordAtomically(key, syncedRec);
+          cache.set(key, syncedRec);
+          return { rev: syncedRec.rev, board: syncedRec.board, duplicate: true };
+        }
         return { rev: rec.rev, board: rec.board, duplicate: true };
       }
       if (opId && rec.appliedOpIds.includes(opId)) {
+        if (specChanged) {
+          const syncedRec = { ...rec, rev: rec.rev + 1 };
+          await writeRecordAtomically(key, syncedRec);
+          cache.set(key, syncedRec);
+          return { rev: syncedRec.rev, board: syncedRec.board, duplicate: true };
+        }
         return { rev: rec.rev, board: rec.board, duplicate: true };
       }
 
       const nextBoard = applyBoardOperation(rec.board, op);
-      const changed = nextBoard !== rec.board;
+      const changed = specChanged || nextBoard !== rec.board;
 
       // Do not permanently swallow an update/move whose target mark has not yet been created
       // (e.g. out-of-order HTTP fallback delivery before addMark).

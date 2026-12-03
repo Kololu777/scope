@@ -1,7 +1,9 @@
-import type { Board, Mark, Point, Shape, Size, WorkStatus } from "../src/lib/model";
+import type { Board, Mark, Point, Shape, Size, Variant, WorkStatus } from "../src/lib/model";
 import type { FeedbackResolution } from "../src/lib/releasedFeedback";
 import type { AgentStatusUpdate } from "../src/lib/agentBridge";
 import type { BoardOp, ExtraShapesDiff } from "../src/lib/boardOps";
+
+export function reconcileGraphVariants(board: Board, specVariants: Variant[]): Board;
 
 export type OtherWorkspaceChecker = (
   currentKey: string,

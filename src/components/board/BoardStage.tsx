@@ -635,7 +635,9 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
       </div>
       {free && !isStrip && (
         <div
-          className={"canvas-marks" + (ink.tool === "select" ? " selectable" : "")}
+          className={
+            "canvas-marks" + (ink.tool === "select" || Boolean(ink.editing) ? " selectable" : "")
+          }
           ref={setPaintHost}
         />
       )}

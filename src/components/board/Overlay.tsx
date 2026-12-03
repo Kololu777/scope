@@ -12,7 +12,7 @@ import type {
   Size,
   Measure,
 } from "../../lib/model";
-import { rayBoxEdge, visibleMark } from "../../lib/model";
+import { isConnectorShape, rayBoxEdge, visibleMark } from "../../lib/model";
 import {
   findOuterPerimeter,
   hitMarkBox,
@@ -130,9 +130,9 @@ export function Overlay(p: Props) {
       if (e.key !== "Escape") return;
       const g = gesture.current;
       if (!g) return;
-      const wasEditing = g.mode === "moveMark" && !!g.editingDrag;
       abortGesture();
-      if (!wasEditing) e.preventDefault();
+      e.preventDefault();
+      e.stopImmediatePropagation();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -251,12 +251,19 @@ export function Overlay(p: Props) {
       const hitId = targetEl.closest("[data-hit]")?.getAttribute("data-hit");
       if (hitId === editingMark.id && (handleAttr === "start" || handleAttr === "end")) {
         const partAttr = targetEl.closest("[data-part]")?.getAttribute("data-part");
+        const resolvedPart: Part =
+          editingMark.extra?.length && partAttr != null ? Number(partAttr) : "all";
+        const shapeId =
+          typeof resolvedPart === "number" && resolvedPart > 0
+            ? editingMark.extra?.[resolvedPart - 1]?.id
+            : undefined;
         startGesture(e, {
           mode: "moveMark",
           id: e.pointerId,
           start: a,
           mark: editingMark,
-          part: editingMark.extra?.length && partAttr != null ? Number(partAttr) : "all",
+          part: resolvedPart,
+          shapeId,
           pin: false,
           wasSelected: true,
           corner: handleAttr,
@@ -296,10 +303,12 @@ export function Overlay(p: Props) {
           : editingMark.extra?.length && partAttr != null
             ? Number(partAttr)
             : "all";
-        const shapeId =
+        const extraShape =
           typeof resolvedPart === "number" && resolvedPart > 0
-            ? editingMark.extra?.[resolvedPart - 1]?.id
+            ? editingMark.extra?.[resolvedPart - 1]
             : undefined;
+        if (extraShape && isConnectorShape(extraShape)) return;
+        const shapeId = extraShape?.id;
         setOuterHover(null);
         startGesture(e, {
           mode: "moveMark",
@@ -351,10 +360,12 @@ export function Overlay(p: Props) {
     if (mark) {
       const partAttr = (e.target as Element).closest("[data-part]")?.getAttribute("data-part");
       const resolvedPart: Part = mark.extra?.length && partAttr != null ? Number(partAttr) : "all";
-      const shapeId =
+      const extraShape =
         typeof resolvedPart === "number" && resolvedPart > 0
-          ? mark.extra?.[resolvedPart - 1]?.id
+          ? mark.extra?.[resolvedPart - 1]
           : undefined;
+      if (extraShape && isConnectorShape(extraShape)) return;
+      const shapeId = extraShape?.id;
       startGesture(e, {
         mode: "moveMark",
         id: e.pointerId,

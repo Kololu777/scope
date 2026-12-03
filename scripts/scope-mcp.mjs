@@ -2,7 +2,11 @@
 // Minimal zero-dependency MCP stdio server for reading Scope exports and reporting progress.
 import { verificationDiffLabel } from "../server/verification.mjs";
 import { createAgentRegistryStore } from "../server/agent-registry-store.mjs";
-import { deleteLocalArtifact, publishLocalArtifact } from "../server/local-artifacts.mjs";
+import {
+  deleteLocalArtifact,
+  isValidArtifactSlug,
+  publishLocalArtifact,
+} from "../server/local-artifacts.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -835,10 +839,15 @@ async function callTool(name, args = {}) {
 
   if (name === "publish_scope_board") {
     const slug = typeof args.slug === "string" ? args.slug.trim() : "";
-    if (!slug) {
+    if (!isValidArtifactSlug(slug)) {
       return {
         isError: true,
-        content: [{ type: "text", text: "slug を指定してください。" }],
+        content: [
+          {
+            type: "text",
+            text: "slug は英数字で始まる 1〜64 文字（英数字・_・-）を指定してください。",
+          },
+        ],
       };
     }
     const payload = {
@@ -846,29 +855,51 @@ async function callTool(name, args = {}) {
       ...(args.files !== undefined ? { files: args.files } : {}),
       ...(args.replace === true ? { replace: true } : {}),
     };
-    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : "";
+    const rawExplicitOrigin = typeof args.origin === "string" ? args.origin.trim() : "";
+    let explicitOrigin = "";
+    if (rawExplicitOrigin) {
+      try {
+        const parsed = new URL(rawExplicitOrigin);
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+          (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost")
+        ) {
+          throw new Error("non-loopback");
+        }
+        explicitOrigin = parsed.origin;
+      } catch {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `無効な origin です（localhost / 127.0.0.1 のみ許可）: ${rawExplicitOrigin}`,
+            },
+          ],
+        };
+      }
+    }
     const origins = explicitOrigin
       ? [explicitOrigin]
       : ["http://127.0.0.1:5173", "http://127.0.0.1:5174"];
+    let lastConnectErr = "";
     for (const origin of origins) {
-      if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) continue;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
         const res = await fetch(`${origin}/api/artifacts/${encodeURIComponent(slug)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           signal: controller.signal,
         });
-        clearTimeout(timeout);
         const data = await res.json().catch(() => null);
         if (res.ok && data?.ok) {
           return {
             content: [
               {
                 type: "text",
-                text: `Scope ボードを登録しました (${data.slug})\nURL: ${data.url}\nファイル: ${(data.files ?? []).join(", ")}`,
+                text: `Scope ボードを登録しました (${data.slug})\n配信先: ${origin} (API 経由・配信確認済み)\nURL: ${data.url}\nファイル: ${(data.files ?? []).join(", ")}`,
               },
             ],
           };
@@ -876,18 +907,32 @@ async function callTool(name, args = {}) {
         if (res.status >= 400 && res.status < 500 && data?.error) {
           return { isError: true, content: [{ type: "text", text: String(data.error) }] };
         }
-      } catch {
-        /* Try next origin or fall back to direct disk publish. */
+        lastConnectErr = data?.error ? String(data.error) : `HTTP ${res.status}`;
+      } catch (err) {
+        lastConnectErr = err instanceof Error ? err.message : String(err);
+      } finally {
+        clearTimeout(timeout);
       }
+    }
+    // Never fall back to local disk when caller explicitly targeted a specific origin.
+    if (explicitOrigin) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `指定された Scope サーバー (${explicitOrigin}) に接続できなかったため登録を中止しました${lastConnectErr ? `: ${lastConnectErr}` : ""}。`,
+          },
+        ],
+      };
     }
     try {
       const result = await publishLocalArtifact(artifactsRoot, slug, payload);
-      const fallbackOrigin = explicitOrigin || "http://127.0.0.1:5173";
       return {
         content: [
           {
             type: "text",
-            text: `Scope ボードをローカルに保存しました (${result.slug})\nURL: ${fallbackOrigin}${result.boardPath}\nファイル: ${result.files.join(", ")}`,
+            text: `Scope ボードをローカルに保存しました (${result.slug})\n状態: ディスク保存のみ（ローカル Scope サーバー未起動のため配信未確認 — \`npm start\` または \`npm run dev\` で起動後に開けます）\n想定 URL: http://127.0.0.1:5173${result.boardPath}\nファイル: ${result.files.join(", ")}`,
           },
         ],
       };
@@ -903,50 +948,108 @@ async function callTool(name, args = {}) {
 
   if (name === "delete_scope_board") {
     const slug = typeof args.slug === "string" ? args.slug.trim() : "";
-    if (!slug) {
-      return { isError: true, content: [{ type: "text", text: "slug を指定してください。" }] };
+    if (!isValidArtifactSlug(slug)) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "slug は英数字で始まる 1〜64 文字（英数字・_・-）を指定してください。",
+          },
+        ],
+      };
     }
-    const explicitOrigin = typeof args.origin === "string" ? args.origin.trim() : "";
+    const rawExplicitOrigin = typeof args.origin === "string" ? args.origin.trim() : "";
+    let explicitOrigin = "";
+    if (rawExplicitOrigin) {
+      try {
+        const parsed = new URL(rawExplicitOrigin);
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+          (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost")
+        ) {
+          throw new Error("non-loopback");
+        }
+        explicitOrigin = parsed.origin;
+      } catch {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `無効な origin です（localhost / 127.0.0.1 のみ許可）: ${rawExplicitOrigin}`,
+            },
+          ],
+        };
+      }
+    }
     const origins = explicitOrigin
       ? [explicitOrigin]
       : ["http://127.0.0.1:5173", "http://127.0.0.1:5174"];
+    let lastConnectErr = "";
     for (const origin of origins) {
-      if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) continue;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 3000);
         const res = await fetch(`${origin}/api/artifacts/${encodeURIComponent(slug)}`, {
           method: "DELETE",
           signal: controller.signal,
         });
-        clearTimeout(timeout);
+        const data = await res.json().catch(() => null);
         if (res.ok || res.status === 404) {
           return {
             content: [
               {
                 type: "text",
                 text: res.ok
-                  ? `Scope ボード "${slug}" を削除しました。`
-                  : `Scope ボード "${slug}" は見つかりませんでした。`,
+                  ? `Scope ボード "${slug}" を削除しました (${origin})。`
+                  : `Scope ボード "${slug}" は見つかりませんでした (${origin})。`,
               },
             ],
           };
         }
-      } catch {
-        /* Fall back to direct disk delete. */
+        if (res.status >= 400 && res.status < 500 && data?.error) {
+          return { isError: true, content: [{ type: "text", text: String(data.error) }] };
+        }
+        lastConnectErr = data?.error ? String(data.error) : `HTTP ${res.status}`;
+      } catch (err) {
+        lastConnectErr = err instanceof Error ? err.message : String(err);
+      } finally {
+        clearTimeout(timeout);
       }
     }
-    const deleted = await deleteLocalArtifact(artifactsRoot, slug);
-    return {
-      content: [
-        {
-          type: "text",
-          text: deleted
-            ? `Scope ボード "${slug}" を削除しました。`
-            : `Scope ボード "${slug}" は見つかりませんでした。`,
-        },
-      ],
-    };
+    // Never delete from default disk dir when caller explicitly targeted a different origin.
+    if (explicitOrigin) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `指定された Scope サーバー (${explicitOrigin}) に接続できなかったため削除を中止しました${lastConnectErr ? `: ${lastConnectErr}` : ""}。`,
+          },
+        ],
+      };
+    }
+    try {
+      const deleted = await deleteLocalArtifact(artifactsRoot, slug);
+      return {
+        content: [
+          {
+            type: "text",
+            text: deleted
+              ? `Scope ボード "${slug}" をローカルから削除しました（サーバー未起動のためディスク直接削除）。`
+              : `Scope ボード "${slug}" は見つかりませんでした。`,
+          },
+        ],
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [
+          { type: "text", text: err instanceof Error ? err.message : "削除に失敗しました。" },
+        ],
+      };
+    }
   }
 
   return {

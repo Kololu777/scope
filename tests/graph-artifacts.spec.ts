@@ -56,6 +56,24 @@ test.describe("Graph JSON & local artifacts publish API + MCP", () => {
     });
     expect(badPath.status()).toBe(400);
 
+    // Invalid URLs & dangerous schemes & malformed encoding must be rejected with 400
+    for (const badUrl of ["http://", "javascript:alert(1)", "//evil.example/x"]) {
+      const badUrlRes = await request.put(`${baseURL}/api/artifacts/${slug}`, {
+        data: {
+          graph: {
+            version: 1,
+            project: "Bad URL",
+            nodes: [{ id: "x", label: "X", url: badUrl }],
+          },
+        },
+      });
+      expect(badUrlRes.status()).toBe(400);
+    }
+    const badEncoding = await request.put(`${baseURL}/api/artifacts/%FF`, {
+      data: { files: { "index.html": "<h1>bad</h1>" } },
+    });
+    expect(badEncoding.status()).toBe(400);
+
     // Publish Graph JSON + HTML files + base64 PNG asset
     const putRes = await request.put(`${baseURL}/api/artifacts/${slug}`, {
       data: {
@@ -151,8 +169,8 @@ test.describe("Graph JSON & local artifacts publish API + MCP", () => {
     });
     expect(updateRes.ok()).toBe(true);
 
-    // Reload: new node + renamed label + new edge appear, AND human mark + manual position survive!
-    await page.reload();
+    // Live update via WS artifact:updated WITHOUT reload: new node + renamed label + new edge appear,
+    // AND human mark + manual position survive!
     await expect(page.locator(".infinite-stage .candidate")).toHaveCount(3);
     await expect(page.locator('[data-variant-id="login"]')).toContainText("ログイン v2");
     await expect(page.locator('[data-variant-id="settings"]')).toContainText("設定");
@@ -160,11 +178,111 @@ test.describe("Graph JSON & local artifacts publish API + MCP", () => {
     await expect(page.locator(".note-card")).toContainText("パスワード欄の余白調整");
     await expect(page.getByRole("button", { name: "初期配置に戻す" })).toBeVisible();
 
+    // TLA+ NoRewindOnSave: adding a mark on newly added node "settings" must persist on server
+    // and never rewind the board back to the old 2-node state!
+    await page.getByRole("button", { name: "コメントツール" }).click();
+    const settingsOverlay = page.locator('[data-variant-id="settings"] .overlay');
+    await settingsOverlay.click({ position: { x: 80, y: 80 } });
+    await page.getByRole("textbox", { name: "フィードバック" }).fill("設定画面の見出し確認");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.locator(".inspector")).toContainText("設定画面の見出し確認");
+
+    // Reload and verify BOTH notes and all 3 nodes persisted cleanly on server
+    await page.reload();
+    await expect(page.locator(".infinite-stage .candidate")).toHaveCount(3);
+    await expect(page.locator(".inspector")).toContainText("パスワード欄の余白調整");
+    await expect(page.locator(".inspector")).toContainText("設定画面の見出し確認");
+
+    // Verify Workspace Gallery & Global Feedback Kanban use the exact same scope.spec.v1.<slug> key
+    await page.goto("/?workspaces&feedback=1");
+    await expect(page.locator("body")).toContainText("設定画面の見出し確認");
+
     // Cleanup via DELETE
     const delRes = await request.delete(`${baseURL}/api/artifacts/${slug}`);
     expect(delRes.ok()).toBe(true);
     const goneRes = await request.get(`${baseURL}/artifacts/${slug}/login.html`);
     expect(goneRes.status()).toBe(404);
+  });
+
+  test("concurrent merge PUTs preserve both files and MCP rejects dead explicit origin / invalid slug", async ({
+    request,
+    baseURL,
+  }) => {
+    const slug = "graph-concurrent-merge-e2e";
+    try {
+      const initRes = await request.put(`${baseURL}/api/artifacts/${slug}`, {
+        data: {
+          replace: true,
+          files: { "index.html": "<!doctype html><title>Base</title><h1>Base</h1>" },
+        },
+      });
+      expect(initRes.ok()).toBe(true);
+
+      // Fire two concurrent non-replace merge PUTs (TLA+ NoLostMergedFiles)
+      const [r1, r2] = await Promise.all([
+        request.put(`${baseURL}/api/artifacts/${slug}`, {
+          data: { files: { "first.html": "<h1>First</h1>" } },
+        }),
+        request.put(`${baseURL}/api/artifacts/${slug}`, {
+          data: { files: { "second.html": "<h1>Second</h1>" } },
+        }),
+      ]);
+      expect(r1.ok()).toBe(true);
+      expect(r2.ok()).toBe(true);
+
+      // All three files must exist after concurrent merges
+      expect((await request.get(`${baseURL}/artifacts/${slug}/index.html`)).ok()).toBe(true);
+      expect((await request.get(`${baseURL}/artifacts/${slug}/first.html`)).ok()).toBe(true);
+      expect((await request.get(`${baseURL}/artifacts/${slug}/second.html`)).ok()).toBe(true);
+
+      // MCP must reject explicit unreachable origin and invalid slug ".." instead of silently touching disk
+      const mcpRes = await callMcp(
+        [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "publish_scope_board",
+              arguments: {
+                slug: "should-fail-origin",
+                origin: "http://127.0.0.1:1",
+                files: { "index.html": "<h1>nope</h1>" },
+              },
+            },
+          },
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "delete_scope_board",
+              arguments: { slug: "..", origin: baseURL },
+            },
+          },
+          {
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: {
+              name: "delete_scope_board",
+              arguments: { slug, origin: "http://127.0.0.1:1" },
+            },
+          },
+        ],
+        {},
+      );
+      for (const id of [1, 2, 3]) {
+        const entry = mcpRes.find((r) => r.id === id) as {
+          result?: { isError?: boolean };
+        };
+        expect(entry?.result?.isError).toBe(true);
+      }
+      // Original slug must still be untouched after dead-origin delete attempt
+      expect((await request.get(`${baseURL}/artifacts/${slug}/index.html`)).ok()).toBe(true);
+    } finally {
+      await request.delete(`${baseURL}/api/artifacts/${slug}`).catch(() => {});
+    }
   });
 
   test("MCP publish_scope_board & delete_scope_board work end-to-end over stdio", async ({

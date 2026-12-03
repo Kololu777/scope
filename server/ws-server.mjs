@@ -240,7 +240,9 @@ export function attachWebSocketPath(httpServer, targetPath, onConnection) {
       }
       for (const fn of messageListeners) {
         try {
-          fn(parsed);
+          Promise.resolve(fn(parsed)).catch(() => {
+            /* Keep socket alive on async handler error. */
+          });
         } catch {
           /* Keep socket alive on handler error. */
         }

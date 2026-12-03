@@ -133,6 +133,7 @@ export type ScopeSocketCallbacks = {
   onStatus?: (update: AgentStatusUpdate) => void;
   onPwJob?: (job: PwJobEvent) => void;
   onVerified?: (report: VerificationReport) => void;
+  onArtifactUpdated?: (slug: string) => void;
 };
 
 export type ScopeSocketHandle = {
@@ -250,6 +251,8 @@ export function connectScopeSocket(cb: ScopeSocketCallbacks): ScopeSocketHandle 
         cb.onPwJob?.(msg as unknown as PwJobEvent);
       } else if (msg.type === "export.verified" && msg.report) {
         cb.onVerified?.(msg.report as VerificationReport);
+      } else if (msg.type === "artifact:updated" && typeof msg.slug === "string") {
+        cb.onArtifactUpdated?.(msg.slug);
       } else if (msg.type === "agent.bound" && typeof msg.reqId === "string") {
         const pending = pendingBinds.get(msg.reqId);
         if (pending) {

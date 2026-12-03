@@ -97,13 +97,19 @@ export function createBoardActionsSlice(set: SliceSet, get: SliceGet): BoardActi
         const latestState = get();
         const latest = latestState.rawBoard.marks.find((m) => m.id === mark.id);
         if (latest && latest.start.x === newStart.x && latest.start.y === newStart.y) {
-          latestState.dispatch({ type: "updateMark", id: mark.id, patch: { target: nextTarget } });
+          latestState.dispatch({
+            type: "updateMark",
+            id: mark.id,
+            patch: { target: nextTarget ?? null },
+          });
           latestState.patchLastRedoOp((redoOp) =>
             redoOp.type === "moveMarkPart" &&
             redoOp.id === mark.id &&
             redoOp.start.x === newStart.x &&
             redoOp.start.y === newStart.y
-              ? { ...redoOp, clearTarget: false, target: nextTarget }
+              ? nextTarget
+                ? { ...redoOp, clearTarget: false, target: nextTarget }
+                : { ...redoOp, clearTarget: true, target: undefined }
               : null,
           );
         }
@@ -199,15 +205,15 @@ export function createBoardActionsSlice(set: SliceSet, get: SliceGet): BoardActi
         }
         const urlEdited = v.url !== opened.url;
         if (!urlEdited) {
-          const patch: Partial<Pick<Variant, "name" | "colorScheme">> = {};
-          const inverse: Partial<Pick<Variant, "name" | "colorScheme">> = {};
+          const patch: { name?: string; colorScheme?: Variant["colorScheme"] | null } = {};
+          const inverse: { name?: string; colorScheme?: Variant["colorScheme"] | null } = {};
           if (v.name !== opened.name) {
             patch.name = v.name;
             inverse.name = prev.name;
           }
           if (v.colorScheme !== opened.colorScheme) {
-            patch.colorScheme = v.colorScheme;
-            inverse.colorScheme = prev.colorScheme;
+            patch.colorScheme = v.colorScheme ?? null;
+            inverse.colorScheme = prev.colorScheme ?? null;
           }
           if (Object.keys(patch).length) {
             s.dispatch(

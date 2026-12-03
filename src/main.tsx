@@ -78,13 +78,21 @@ async function openBoard() {
     !externalConfig &&
     (res.status === 404 || (res.ok && res.headers.get("content-type")?.includes("text/html")));
   if (!res.ok && !missing) throw new Error(`${configUrl} を読み込めませんでした。`);
+  const rawConfig = missing ? {} : await res.json();
   const specSlugMatch = externalConfig
-    ? /^\/artifacts\/([^/]+)\/(?:scope\.graph|scope\.config|board\.config)\.json$/.exec(
+    ? /^\/artifacts\/([^/]+)\/(scope\.graph|scope\.config|board\.config)\.json$/.exec(
         configUrl.split("?")[0],
       )
     : null;
-  const specSlug = specSlugMatch ? decodeURIComponent(specSlugMatch[1]) : undefined;
-  const parsedConfig = parseConfig(missing ? {} : await res.json(), {
+  const isGraphSpec = Boolean(
+    specParam ||
+    (specSlugMatch &&
+      (specSlugMatch[2] === "scope.graph" ||
+        Array.isArray(rawConfig?.nodes) ||
+        rawConfig?.version === 1)),
+  );
+  const specSlug = isGraphSpec && specSlugMatch ? decodeURIComponent(specSlugMatch[1]) : undefined;
+  const parsedConfig = parseConfig(rawConfig, {
     baseConfigUrl: externalConfig ? configUrl : undefined,
     specSlug,
   });

@@ -146,6 +146,7 @@ export function catalog(config: Config, custom = readWorkspaces()): Workspace[] 
 export type LocalArtifactSummary = {
   id: string;
   slug: string;
+  specSlug?: string;
   name: string;
   description: string;
   href: string;
@@ -166,14 +167,26 @@ export function artifactWorkspaces(
     : new Set(
         existing
           .filter((w) => w.config.variants.length === 1)
-          .map((w) => new URL(w.config.variants[0].url, location.href).href),
+          .flatMap((w) => {
+            try {
+              return [new URL(w.config.variants[0].url, location.href).href];
+            } catch {
+              return [];
+            }
+          }),
       );
   const out: Workspace[] = [];
   for (const a of artifacts) {
     if (!a?.id || !a.href || !Array.isArray(a.variants) || !a.variants.length) continue;
     if (seenHrefs.has(a.href)) continue;
-    const singleUrl =
-      a.variants.length === 1 ? new URL(a.variants[0].url, location.href).href : null;
+    let singleUrl: string | null = null;
+    if (a.variants.length === 1) {
+      try {
+        singleUrl = new URL(a.variants[0].url, location.href).href;
+      } catch {
+        continue;
+      }
+    }
     if (singleUrl && seenSingleUrls.has(singleUrl)) continue;
     seenHrefs.add(a.href);
     out.push({
@@ -189,6 +202,7 @@ export function artifactWorkspaces(
         project: a.name,
         viewport: a.viewport ?? config.viewport,
         variants: a.variants,
+        ...(a.specSlug ? { specSlug: a.specSlug } : {}),
       },
     });
   }

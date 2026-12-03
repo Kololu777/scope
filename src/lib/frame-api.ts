@@ -1,12 +1,11 @@
-import { Rect } from "./geometry";
 import { capture, measure, pageLinks, pageView, type PageLink } from "./inspect";
 import type { Point, Size, PageView, Measure } from "./model";
 
 type ScopeDesktopApi = {
   isElectron: true;
-  readView: (frameName: string) => Promise<PageView>;
-  inspectAt: (frameName: string, point: Point) => Promise<Measure | null>;
-  readLinks: (frameName: string) => Promise<PageLink[]>;
+  readView: (frameName: string, urlHint?: string) => Promise<PageView>;
+  inspectAt: (frameName: string, point: Point, urlHint?: string) => Promise<Measure | null>;
+  readLinks: (frameName: string, urlHint?: string) => Promise<PageLink[]>;
   captureRect: (rect: { x: number; y: number; width: number; height: number }) => Promise<string>;
 };
 
@@ -90,19 +89,42 @@ async function captureFrameElectron(frame: HTMLIFrameElement): Promise<string> {
   const task = captureQueue.then(async () => {
     const boxEl = frame.closest<HTMLElement>(".preview-window") ?? frame;
     const rawRect = boxEl.getBoundingClientRect();
-    const visible = Rect.clipTo(rawRect, { width: window.innerWidth, height: window.innerHeight });
-    if (visible.width < 4 || visible.height < 4) {
+    if (rawRect.width < 4 || rawRect.height < 4) {
       throw new Error("画面に表示中のプレビュー領域が見つかりませんでした。");
+    }
+    // Intersect against both window viewport and the board stage so header/inspector chrome never bleeds in.
+    const stageEl = boxEl.closest<HTMLElement>(".stage, .board-stage, main");
+    const winBounds = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+    const stageRect = stageEl?.getBoundingClientRect();
+    const bounds = stageRect
+      ? {
+          left: Math.max(winBounds.x, stageRect.left),
+          top: Math.max(winBounds.y, stageRect.top),
+          right: Math.min(winBounds.width, stageRect.right),
+          bottom: Math.min(winBounds.height, stageRect.bottom),
+        }
+      : { left: 0, top: 0, right: winBounds.width, bottom: winBounds.height };
+    const left = Math.max(rawRect.left, bounds.left);
+    const top = Math.max(rawRect.top, bounds.top);
+    const right = Math.min(rawRect.right, bounds.right);
+    const bottom = Math.min(rawRect.bottom, bounds.bottom);
+    const visibleWidth = Math.max(0, right - left);
+    const visibleHeight = Math.max(0, bottom - top);
+    // Enforce DesktopFrameBridge.tla NoCorruptedClippedCapture: never stretch a clipped slice to full frame.
+    if (visibleWidth < rawRect.width * 0.96 || visibleHeight < rawRect.height * 0.96) {
+      throw new Error(
+        "画面外または一部が見切れている候補はネイティブ撮影できません。全体表示または対象候補を表示してからお試しください。",
+      );
     }
     const root = document.documentElement;
     root.classList.add("scope-tab-capturing");
     try {
       await waitPaintFrames();
       return await api.captureRect({
-        x: Math.floor(visible.x),
-        y: Math.floor(visible.y),
-        width: Math.max(1, Math.ceil(visible.width)),
-        height: Math.max(1, Math.ceil(visible.height)),
+        x: Math.floor(left),
+        y: Math.floor(top),
+        width: Math.max(1, Math.ceil(visibleWidth)),
+        height: Math.max(1, Math.ceil(visibleHeight)),
       });
     } finally {
       root.classList.remove("scope-tab-capturing");
@@ -115,14 +137,16 @@ async function captureFrameElectron(frame: HTMLIFrameElement): Promise<string> {
 export function readView(frame: HTMLIFrameElement): Promise<PageView> {
   const win = localWindow(frame);
   if (win) return Promise.resolve(pageView(win));
-  if (isElectronDesktop()) return window.scopeDesktop!.readView(ensureFrameName(frame));
+  if (isElectronDesktop())
+    return window.scopeDesktop!.readView(ensureFrameName(frame), frame.src || undefined);
   return remote<PageView>(frame, "view");
 }
 
 export function inspectAt(frame: HTMLIFrameElement, point: Point): Promise<Measure | null> {
   const win = localWindow(frame);
   if (win) return Promise.resolve(measure(win, point));
-  if (isElectronDesktop()) return window.scopeDesktop!.inspectAt(ensureFrameName(frame), point);
+  if (isElectronDesktop())
+    return window.scopeDesktop!.inspectAt(ensureFrameName(frame), point, frame.src || undefined);
   return remote<Measure | null>(frame, "measure", point);
 }
 
@@ -136,6 +160,7 @@ export function captureFrame(frame: HTMLIFrameElement, size: Size): Promise<stri
 export function readLinks(frame: HTMLIFrameElement): Promise<PageLink[]> {
   const win = localWindow(frame);
   if (win) return Promise.resolve(pageLinks(win));
-  if (isElectronDesktop()) return window.scopeDesktop!.readLinks(ensureFrameName(frame));
+  if (isElectronDesktop())
+    return window.scopeDesktop!.readLinks(ensureFrameName(frame), frame.src || undefined);
   return remote<PageLink[]>(frame, "links");
 }

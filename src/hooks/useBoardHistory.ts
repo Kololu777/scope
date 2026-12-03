@@ -18,7 +18,15 @@ import {
 import { useBoardAgents } from "./useBoardAgents";
 import { useUndoRedo } from "./useUndoRedo";
 
-export function useBoardHistory(key: string, config: Config) {
+export function useBoardHistory(
+  key: string,
+  config: Config,
+  onArtifactUpdated?: (slug: string) => void,
+) {
+  const configRef = useRef(config);
+  configRef.current = config;
+  const onArtifactUpdatedRef = useRef(onArtifactUpdated);
+  onArtifactUpdatedRef.current = onArtifactUpdated;
   const [initialPending] = useState<InFlightOp[]>(() => loadPendingOps(key));
   const [initialServer] = useState<Board>(() => loadBoard(key, config));
   const [initial] = useState<Board>(() => {
@@ -107,7 +115,7 @@ export function useBoardHistory(key: string, config: Config) {
             setInFlight(inFlightRef.current.filter((item) => item.opId !== opId));
             if (res.rev >= serverRevRef.current) {
               serverRevRef.current = res.rev;
-              serverBoardRef.current = res.board;
+              serverBoardRef.current = reconcileGraphSpec(res.board, configRef.current);
               recompute(true);
             }
           }
@@ -177,23 +185,24 @@ export function useBoardHistory(key: string, config: Config) {
         setJobs(nextJobs);
         appendUpdates(updates);
         if (board && rev >= serverRevRef.current) {
-          const specMerged = reconcileGraphSpec(board, config);
+          const liveCfg = configRef.current;
+          const specMerged = reconcileGraphSpec(board, liveCfg);
           const reconciled = reconcileFeedback(
             specMerged,
             key,
-            config.viewport,
-            config.feedbackResolutions,
-            config.project,
+            liveCfg.viewport,
+            liveCfg.feedbackResolutions,
+            liveCfg.project,
           );
           serverRevRef.current = rev;
           serverBoardRef.current = specMerged;
-          if (reconciled !== board && config.feedbackResolutions?.length) {
+          if (reconciled !== specMerged && liveCfg.feedbackResolutions?.length) {
             const receiptOp: BoardOp = {
               type: "applyReleasedFeedback",
               boardKey: key,
-              viewport: config.viewport,
-              receipts: config.feedbackResolutions,
-              project: config.project,
+              viewport: liveCfg.viewport,
+              receipts: liveCfg.feedbackResolutions,
+              project: liveCfg.project,
             };
             const opId = crypto.randomUUID();
             const meta = nextClientMeta();
@@ -215,7 +224,7 @@ export function useBoardHistory(key: string, config: Config) {
         }
         if (rev >= serverRevRef.current) {
           serverRevRef.current = rev;
-          serverBoardRef.current = board;
+          serverBoardRef.current = reconcileGraphSpec(board, configRef.current);
           recompute(true);
         }
       },
@@ -225,6 +234,7 @@ export function useBoardHistory(key: string, config: Config) {
       onStatus: (update) => appendUpdates([update]),
       onPwJob: (job) => setPwJob(job),
       onVerified: applyVerificationReport,
+      onArtifactUpdated: (slug) => onArtifactUpdatedRef.current?.(slug),
     });
     socketRef.current = handle;
 
@@ -246,7 +256,6 @@ export function useBoardHistory(key: string, config: Config) {
     };
   }, [
     key,
-    config,
     recompute,
     setAgents,
     setBindings,
@@ -256,6 +265,16 @@ export function useBoardHistory(key: string, config: Config) {
     nextClientMeta,
     setInFlight,
   ]);
+
+  // Reconcile immediately in-memory when live Graph JSON config updates without reconnecting WS.
+  useEffect(() => {
+    if (!config.specSlug) return;
+    const merged = reconcileGraphSpec(serverBoardRef.current, config);
+    if (merged !== serverBoardRef.current) {
+      serverBoardRef.current = merged;
+      recompute(true);
+    }
+  }, [config, recompute]);
 
   const dispatch = useCallback(
     (op: BoardOp, undoOp?: BoardOp) => {

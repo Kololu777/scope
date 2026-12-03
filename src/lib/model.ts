@@ -6,6 +6,7 @@ import {
   nextMarkNumber,
   orderedFeedback,
   rayBoxEdge,
+  reconcileGraphVariants,
   removeMarkShape,
   renumberBodyMarkRefs,
   statusOf,
@@ -25,6 +26,7 @@ export {
   nextMarkNumber,
   orderedFeedback,
   rayBoxEdge,
+  reconcileGraphVariants,
   removeMarkShape,
   renumberBodyMarkRefs,
   statusOf,
@@ -239,6 +241,7 @@ export type Board = {
   appliedFeedbackResolutions?: string[];
   appliedAgentUpdates?: string[];
   previewDefaultsRevision?: string;
+  specSignature?: string;
 };
 export const colors = ["#7652df", "#e88b27", "#168c83", "#d64e76"];
 export const names: Record<Tool, string> = {
@@ -363,20 +366,34 @@ type ConfigInput = Omit<Partial<Config>, "shortcuts" | "responsive" | "edges"> &
 };
 function resolveSpecNodeUrl(rawUrl: string, baseUrl?: string, baseConfigUrl?: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (baseUrl && /^https?:\/\//i.test(baseUrl)) {
+  if (!trimmed || trimmed.includes("\0") || /[\r\n]/.test(trimmed)) return "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
     try {
-      return new URL(trimmed, baseUrl).href;
+      const u = new URL(trimmed);
+      return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? u.href : "";
     } catch {
       return "";
     }
   }
-  if (trimmed.startsWith("/")) return trimmed;
+  if (baseUrl && /^https?:\/\//i.test(baseUrl)) {
+    try {
+      const resolved = new URL(trimmed, baseUrl);
+      return (resolved.protocol === "http:" || resolved.protocol === "https:") && resolved.hostname
+        ? resolved.href
+        : "";
+    } catch {
+      return "";
+    }
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) return "";
+    return trimmed;
+  }
   if (baseConfigUrl) {
     try {
       const origin = typeof location !== "undefined" ? location.origin : "http://127.0.0.1";
       const resolved = new URL(trimmed, new URL(baseConfigUrl, origin));
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return "";
       return resolved.origin === origin
         ? resolved.pathname + resolved.search + resolved.hash
         : resolved.href;
@@ -562,44 +579,7 @@ function migratePreviewDefaults(board: Board, config: Config): Board {
 }
 export function reconcileGraphSpec(board: Board, config: Config): Board {
   if (!config.specSlug) return board;
-  const existingById = new Map(board.variants.map((v) => [v.id, v]));
-  let changed = board.variants.length !== config.variants.length;
-  const nextVariants = config.variants.map((specV, idx) => {
-    const prev = existingById.get(specV.id);
-    if (!prev) {
-      changed = true;
-      return specV;
-    }
-    const merged: Variant = {
-      ...prev,
-      id: specV.id,
-      name: specV.name,
-      url: specV.url,
-      ...(specV.group !== undefined ? { group: specV.group } : {}),
-      ...(specV.source !== undefined ? { source: specV.source } : {}),
-      ...(specV.kind !== undefined ? { kind: specV.kind } : {}),
-      ...(specV.viewport !== undefined ? { viewport: specV.viewport } : {}),
-      ...(specV.colorScheme !== undefined ? { colorScheme: specV.colorScheme } : {}),
-    };
-    if (
-      board.variants[idx]?.id !== merged.id ||
-      prev.name !== merged.name ||
-      prev.url !== merged.url ||
-      prev.group !== merged.group ||
-      prev.source !== merged.source ||
-      prev.kind !== merged.kind
-    ) {
-      changed = true;
-    }
-    return merged;
-  });
-  if (!changed) return board;
-  const nextIds = new Set(nextVariants.map((v) => v.id));
-  return {
-    ...board,
-    variants: nextVariants,
-    preferred: board.preferred && nextIds.has(board.preferred) ? board.preferred : null,
-  };
+  return reconcileGraphVariants(board, config.variants);
 }
 export function loadBoard(key: string, config: Config, raw?: string | null): Board {
   try {

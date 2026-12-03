@@ -1,9 +1,17 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld("scopeDesktop", {
-  isElectron: true,
-  readView: (frameName) => ipcRenderer.invoke("scope:readView", frameName),
-  inspectAt: (frameName, point) => ipcRenderer.invoke("scope:inspectAt", frameName, point),
-  readLinks: (frameName) => ipcRenderer.invoke("scope:readLinks", frameName),
-  captureRect: (rect) => ipcRenderer.invoke("scope:captureRect", rect),
-});
+const isTrustedScopeTop =
+  window === window.top &&
+  (location.protocol === "http:" || location.protocol === "https:") &&
+  (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+
+if (isTrustedScopeTop) {
+  contextBridge.exposeInMainWorld("scopeDesktop", {
+    isElectron: true,
+    readView: (frameName, urlHint) => ipcRenderer.invoke("scope:readView", frameName, urlHint),
+    inspectAt: (frameName, point, urlHint) =>
+      ipcRenderer.invoke("scope:inspectAt", frameName, point, urlHint),
+    readLinks: (frameName, urlHint) => ipcRenderer.invoke("scope:readLinks", frameName, urlHint),
+    captureRect: (rect) => ipcRenderer.invoke("scope:captureRect", rect),
+  });
+}

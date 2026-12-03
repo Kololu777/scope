@@ -3,7 +3,21 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const START_URL = process.env.SCOPE_URL || "http://127.0.0.1:5173/";
+const rawStartUrl = process.env.SCOPE_URL || "http://127.0.0.1:5173/";
+let parsedStartUrl;
+try {
+  parsedStartUrl = new URL(rawStartUrl);
+  if (
+    (parsedStartUrl.protocol !== "http:" && parsedStartUrl.protocol !== "https:") ||
+    (parsedStartUrl.hostname !== "127.0.0.1" && parsedStartUrl.hostname !== "localhost")
+  ) {
+    throw new Error("SCOPE_URL must target http(s)://127.0.0.1 or localhost");
+  }
+} catch {
+  parsedStartUrl = new URL("http://127.0.0.1:5173/");
+}
+const START_URL = parsedStartUrl.href;
+const START_ORIGIN = parsedStartUrl.origin;
 
 if (process.env.SCOPE_ELECTRON_USER_DATA) {
   app.setPath("userData", process.env.SCOPE_ELECTRON_USER_DATA);
@@ -12,10 +26,53 @@ if (process.env.SCOPE_ELECTRON_NO_SANDBOX === "1" || process.env.CI) {
   app.commandLine.appendSwitch("no-sandbox");
 }
 
-function findFrame(webContents, frameName) {
-  if (!webContents || typeof frameName !== "string" || !frameName) return null;
-  const frames = webContents.mainFrame?.framesInSubtree ?? [];
-  return frames.find((f) => f !== webContents.mainFrame && f.name === frameName) ?? null;
+function assertTrustedSender(event) {
+  const senderFrame = event.senderFrame;
+  const mainFrame = event.sender?.mainFrame;
+  if (!senderFrame || !mainFrame || senderFrame !== mainFrame) {
+    throw new Error("信頼されていないフレームからの IPC 呼び出しを拒否しました。");
+  }
+  let origin = "";
+  try {
+    origin = new URL(senderFrame.url).origin;
+  } catch {
+    origin = "";
+  }
+  if (origin !== START_ORIGIN) {
+    throw new Error("信頼されていないオリジンからの IPC 呼び出しを拒否しました。");
+  }
+}
+
+/**
+ * Find a direct preview child frame of the Scope mainFrame.
+ * Matches by frame.name first; if the target app overwrote window.name, falls back to unique urlHint match.
+ */
+function findPreviewFrame(webContents, frameName, urlHint) {
+  if (!webContents || typeof frameName !== "string" || !frameName.startsWith("scope-frame-")) {
+    return null;
+  }
+  const directChildren = webContents.mainFrame?.frames ?? [];
+  const byName = directChildren.find((f) => f.name === frameName);
+  if (byName) return byName;
+  if (typeof urlHint === "string" && urlHint) {
+    const exact = directChildren.filter((f) => f.url === urlHint);
+    if (exact.length === 1) return exact[0];
+    try {
+      const target = new URL(urlHint);
+      const byOriginPath = directChildren.filter((f) => {
+        try {
+          const u = new URL(f.url);
+          return u.origin === target.origin && u.pathname === target.pathname;
+        } catch {
+          return false;
+        }
+      });
+      if (byOriginPath.length === 1) return byOriginPath[0];
+    } catch {
+      /* Ignore invalid hint. */
+    }
+  }
+  return null;
 }
 
 const MEASURE_SCRIPT = (x, y) => `(() => {
@@ -92,9 +149,27 @@ const LINKS_SCRIPT = `(() => {
   return out;
 })()`;
 
+const configuredSessions = new WeakSet();
+
 function stripFrameBlockingHeaders(ses) {
+  if (configuredSessions.has(ses)) return;
+  configuredSessions.add(ses);
   ses.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType !== "subFrame") {
+      callback({ cancel: false });
+      return;
+    }
+    // Only strip framing restrictions for direct preview children of the trusted Scope mainFrame,
+    // leaving nested third-party iframes inside reviewed pages protected.
+    const parentFrame = details.frame?.parent;
+    const mainFrame = details.webContents?.mainFrame;
+    let parentOrigin = "";
+    try {
+      parentOrigin = parentFrame?.url ? new URL(parentFrame.url).origin : "";
+    } catch {
+      parentOrigin = "";
+    }
+    if (!parentFrame || !mainFrame || parentFrame !== mainFrame || parentOrigin !== START_ORIGIN) {
       callback({ cancel: false });
       return;
     }
@@ -127,13 +202,26 @@ function createWindow() {
     },
   });
 
+  // Prevent reviewed pages from navigating the top-level Scope window or spawning privileged popups.
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    try {
+      if (new URL(targetUrl).origin !== START_ORIGIN) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
   stripFrameBlockingHeaders(win.webContents.session);
   void win.loadURL(START_URL);
   return win;
 }
 
-ipcMain.handle("scope:readView", async (event, frameName) => {
-  const frame = findFrame(event.sender, frameName);
+ipcMain.handle("scope:readView", async (event, frameName, urlHint) => {
+  assertTrustedSender(event);
+  const frame = findPreviewFrame(event.sender, frameName, urlHint);
   if (!frame) throw new Error("対象フレームが見つかりませんでした。");
   return await frame.executeJavaScript(
     "({ href: location.href, scroll: { x: window.scrollX, y: window.scrollY } })",
@@ -141,15 +229,25 @@ ipcMain.handle("scope:readView", async (event, frameName) => {
   );
 });
 
-ipcMain.handle("scope:inspectAt", async (event, frameName, point) => {
-  const frame = findFrame(event.sender, frameName);
+ipcMain.handle("scope:inspectAt", async (event, frameName, point, urlHint) => {
+  assertTrustedSender(event);
+  const frame = findPreviewFrame(event.sender, frameName, urlHint);
   if (!frame) throw new Error("対象フレームが見つかりませんでした。");
-  if (!point || typeof point.x !== "number" || typeof point.y !== "number") return null;
+  if (
+    !point ||
+    typeof point.x !== "number" ||
+    typeof point.y !== "number" ||
+    !Number.isFinite(point.x) ||
+    !Number.isFinite(point.y)
+  ) {
+    return null;
+  }
   return await frame.executeJavaScript(MEASURE_SCRIPT(point.x, point.y), true);
 });
 
-ipcMain.handle("scope:readLinks", async (event, frameName) => {
-  const frame = findFrame(event.sender, frameName);
+ipcMain.handle("scope:readLinks", async (event, frameName, urlHint) => {
+  assertTrustedSender(event);
+  const frame = findPreviewFrame(event.sender, frameName, urlHint);
   if (!frame) return [];
   try {
     return await frame.executeJavaScript(LINKS_SCRIPT, true);
@@ -159,12 +257,17 @@ ipcMain.handle("scope:readLinks", async (event, frameName) => {
 });
 
 ipcMain.handle("scope:captureRect", async (event, rect) => {
+  assertTrustedSender(event);
   if (
     !rect ||
     typeof rect.x !== "number" ||
     typeof rect.y !== "number" ||
     typeof rect.width !== "number" ||
     typeof rect.height !== "number" ||
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
     rect.width < 1 ||
     rect.height < 1
   ) {

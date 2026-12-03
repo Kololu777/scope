@@ -7,6 +7,7 @@ export type ExtraShapesDiff = {
   removedIds?: string[];
   updated?: Shape[];
   added?: Shape[];
+  addedEntries?: { shape: Shape; index: number }[];
 };
 
 export type MarkPatch = Omit<Partial<Mark>, "target" | "extra"> & {
@@ -53,9 +54,10 @@ export type BoardOp =
       type: "patchVariant";
       id: string;
       patch: Partial<
-        Pick<Variant, "name" | "url" | "colorScheme" | "viewport" | "snapshot" | "deviceSnapshots">
-      >;
+        Pick<Variant, "name" | "url" | "viewport" | "snapshot" | "deviceSnapshots">
+      > & { colorScheme?: Variant["colorScheme"] | null };
     }
+  | { type: "syncGraphSpec"; variants: Variant[] }
   | {
       type: "upsertVariant";
       variant: Variant;
@@ -138,17 +140,27 @@ export function buildMarkPatch(
     if (allHaveIds) {
       const baseById = new Map(baseList.map((s) => [s.id!, s]));
       const curById = new Map(curList.map((s) => [s.id!, s]));
-      const oldById = new Map((old.extra ?? []).filter((s) => s.id).map((s) => [s.id!, s]));
+      const oldExtra = old.extra ?? [];
+      const oldById = new Map(oldExtra.filter((s) => s.id).map((s) => [s.id!, s]));
+      const oldIdxById = new Map(oldExtra.map((s, idx) => [s.id ?? "", idx]));
       const removedIds = baseList.filter((s) => !curById.has(s.id!)).map((s) => s.id!);
       const added = curList.filter((s) => !baseById.has(s.id!));
       const updated = curList.filter(
         (s) => baseById.has(s.id!) && JSON.stringify(s) !== JSON.stringify(baseById.get(s.id!)),
       );
       patch.extraDiff = { removedIds, updated, added };
+      const addedEntries = removedIds
+        .map((rid) => {
+          const shape = oldById.get(rid);
+          const index = oldIdxById.get(rid);
+          return shape && index !== undefined ? { shape, index } : null;
+        })
+        .filter((e): e is { shape: Shape; index: number } => e !== null);
       inverse.extraDiff = {
         removedIds: added.map((s) => s.id!),
         updated: updated.map((s) => oldById.get(s.id!)).filter((s): s is Shape => !!s),
-        added: removedIds.map((rid) => oldById.get(rid)).filter((s): s is Shape => !!s),
+        added: addedEntries.map((e) => e.shape),
+        addedEntries,
       };
     } else {
       // Send explicit empty array so JSON serialization over WS clears the server's `extra`.

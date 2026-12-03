@@ -109,7 +109,7 @@ async function resolveSurfaceCapture(opts: {
     };
   }
   if (!frame) {
-    if (!allowMissingFrameFallback || !autoPlaywrightFallback) {
+    if (!allowMissingFrameFallback || !autoPlaywrightFallback || isElectronDesktop()) {
       throw new Error(displayName + " の読み込みを待ってから再度お試しください。");
     }
     try {
@@ -303,7 +303,7 @@ export async function makeImage(
         displayName: name,
         label,
         url: v.url,
-        viewport: size,
+        viewport: surfaceSize,
         colorScheme: v.colorScheme,
         override: getOverride(capturedOverrides, variantOverrideKey(v.id), v.id),
         snapshot: v.snapshot,

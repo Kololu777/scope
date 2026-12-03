@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -12,7 +13,7 @@ import { useStore } from "zustand";
 import { useViewSession, type ViewSessionHandle } from "../components/common/WorkspaceView";
 import { useBoardHistory } from "../hooks/useBoardHistory";
 import { isEditableEventTarget } from "../lib/inspect";
-import { shapeKinds, type Action } from "../lib/model";
+import { parseConfig, shapeKinds, type Action } from "../lib/model";
 import { loadSnapshotDiagnostics } from "../lib/pwClient";
 import {
   reconcileFeedback,
@@ -402,7 +403,43 @@ function BoardRuntimeEffects({ store }: { store: BoardStore }) {
 
 export function BoardStoreProvider({ init, children }: { init: BoardInit; children: ReactNode }) {
   const session = useViewSession();
-  const rawHistory = useBoardHistory(init.storageKey, init.baseConfig);
+  const [liveConfig, setLiveConfig] = useState(init.baseConfig);
+  useEffect(() => {
+    setLiveConfig(init.baseConfig);
+  }, [init.baseConfig]);
+
+  const effectiveInit: BoardInit =
+    liveConfig === init.baseConfig
+      ? init
+      : {
+          ...init,
+          baseConfig: liveConfig,
+          flowLayout: init.flowLayout || Boolean(liveConfig.edges?.length),
+        };
+
+  const handleArtifactUpdated = useCallback(
+    (slug: string) => {
+      const currentSpecSlug = init.baseConfig.specSlug;
+      if (!currentSpecSlug || slug !== currentSpecSlug) return;
+      const configUrl = `/artifacts/${encodeURIComponent(slug)}/scope.graph.json`;
+      void fetch(configUrl, { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((raw) => {
+          if (!raw) return;
+          const parsed = parseConfig(raw, { baseConfigUrl: configUrl, specSlug: slug });
+          setLiveConfig((prev) => ({
+            ...parsed,
+            ...(prev.feedbackResolutions?.length && !parsed.feedbackResolutions?.length
+              ? { feedbackResolutions: prev.feedbackResolutions }
+              : {}),
+          }));
+        })
+        .catch(() => {});
+    },
+    [init.baseConfig.specSlug],
+  );
+
+  const rawHistory = useBoardHistory(init.storageKey, liveConfig, handleArtifactUpdated);
   const historyBridge: BoardHistoryBridge = {
     rawBoard: rawHistory.board,
     dispatch: rawHistory.dispatch,
@@ -429,7 +466,7 @@ export function BoardStoreProvider({ init, children }: { init: BoardInit; childr
     applyVerificationReport: rawHistory.applyVerificationReport,
   };
 
-  const [store] = useState(() => createBoardStore(init, historyBridge, session?.pending));
+  const [store] = useState(() => createBoardStore(effectiveInit, historyBridge, session?.pending));
 
   useViewSessionBridge(store, session);
 
@@ -438,18 +475,22 @@ export function BoardStoreProvider({ init, children }: { init: BoardInit; childr
   });
 
   useLayoutEffect(() => {
-    store.getState()._syncInit(init);
+    store.getState()._syncInit(effectiveInit);
+    if (liveConfig.specSlug) {
+      store.getState().bumpFlowScanTick();
+    }
   }, [
     store,
-    init.storageKey,
-    init.baseConfig,
-    init.selfReview,
-    init.customId,
-    init.defaultView,
-    init.defaultAnnotate,
-    init.flowLayout,
-    init.initialPositions,
-    init.renderGuide,
+    effectiveInit.storageKey,
+    effectiveInit.baseConfig,
+    effectiveInit.selfReview,
+    effectiveInit.customId,
+    effectiveInit.defaultView,
+    effectiveInit.defaultAnnotate,
+    effectiveInit.flowLayout,
+    effectiveInit.initialPositions,
+    effectiveInit.renderGuide,
+    liveConfig.specSlug,
   ]);
 
   return (

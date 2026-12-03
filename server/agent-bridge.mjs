@@ -10,6 +10,7 @@ import {
   routingKeyForBinding,
 } from "./agent-registry-store.mjs";
 import { createAgentDispatcher } from "./agent-dispatcher.mjs";
+import { reconcileGraphVariants } from "./board-ops.mjs";
 import { createBoardStore } from "./board-store.mjs";
 import { listExports, readExportMeta, saveExportArtifacts } from "./export-store.mjs";
 import { VALID_RESOURCE_ID, writeAtomic } from "./fs-utils.mjs";
@@ -30,6 +31,7 @@ import {
   deleteLocalArtifact,
   listLocalArtifacts,
   publishLocalArtifact,
+  readArtifactGraphSpec,
 } from "./local-artifacts.mjs";
 import { createPlaywrightWorker } from "./pw-worker.mjs";
 import { attachWebSocketPath } from "./ws-server.mjs";
@@ -66,7 +68,16 @@ export function createAgentBridge(options = {}) {
   const updatesFile = join(rootDir, "updates.json");
   const runtimeDir = resolve(options.runtimeDir ?? dirname(rootDir));
   const artifactsDir = resolve(options.artifactsDir ?? join(runtimeDir, "artifacts"));
-  const boardStore = createBoardStore({ boardsDir: options.boardsDir });
+  const boardStore = createBoardStore({
+    boardsDir: options.boardsDir,
+    reconcileBoard: async (boardKey, board) => {
+      if (typeof boardKey !== "string" || !boardKey.startsWith("scope.spec.v1.")) return board;
+      const slug = boardKey.slice("scope.spec.v1.".length);
+      const spec = await readArtifactGraphSpec(artifactsDir, slug).catch(() => null);
+      if (!spec || !Array.isArray(spec.variants) || !spec.variants.length) return board;
+      return reconcileGraphVariants(board, spec.variants);
+    },
+  });
   const registryStore = createAgentRegistryStore({ rootDir });
 
   /** @type {Map<string, any>} */
@@ -1305,11 +1316,17 @@ export function createAgentBridge(options = {}) {
     }
 
     if (method === "PUT" && path.startsWith("/api/artifacts/")) {
-      const slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      let slug;
+      try {
+        slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      } catch {
+        sendJson(res, 400, { error: "Invalid slug encoding" });
+        return true;
+      }
       const body = await readJsonBody(req);
       const result = await publishLocalArtifact(artifactsDir, slug, body);
       const origin = requestOrigin(req);
-      broadcastWs({ type: "artifact:updated", slug: result.slug });
+      broadcastWs({ type: "artifact:updated", slug: result.slug, rev: result.rev });
       sendJson(res, 200, {
         ok: true,
         ...result,
@@ -1319,7 +1336,13 @@ export function createAgentBridge(options = {}) {
     }
 
     if (method === "DELETE" && path.startsWith("/api/artifacts/")) {
-      const slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      let slug;
+      try {
+        slug = decodeURIComponent(path.slice("/api/artifacts/".length));
+      } catch {
+        sendJson(res, 400, { error: "Invalid slug encoding" });
+        return true;
+      }
       const deleted = await deleteLocalArtifact(artifactsDir, slug);
       if (deleted) {
         broadcastWs({ type: "artifact:deleted", slug });

@@ -4004,6 +4004,7 @@ dialog .feedback-view {
 html.scope-tab-capturing dialog[open],
 html.scope-tab-capturing dialog[open]::backdrop,
 html.scope-tab-capturing .overlay,
+html.scope-tab-capturing .diag-pin,
 html.scope-tab-capturing .canvas-marks,
 html.scope-tab-capturing .outer-ink {
   visibility: hidden !important;
