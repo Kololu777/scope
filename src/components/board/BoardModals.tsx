@@ -6,14 +6,13 @@ import { ExportForm } from "../modals/ExportForm";
 import { ResolutionForm } from "../modals/ResolutionForm";
 import { Kanban } from "../modals/Kanban";
 import { AgentDialog } from "../modals/AgentDialog";
-import { buildMarkPatch } from "../../lib/boardOps";
 import { downloadRegressionSpec } from "../../lib/testExport";
 import { names, removeMarkShape, type Tool } from "../../lib/model";
 import { useBoardStore } from "../../store/boardStore";
 import { editDraftGeometry } from "../../store/derived";
 import type { DraftSnapshot, Modal } from "../../store/types";
 
-export { buildMarkPatch, editDraftGeometry, type DraftSnapshot, type Modal };
+export type { DraftSnapshot, Modal };
 
 export function BoardModals() {
   const modal = useBoardStore((s) => s.modal);

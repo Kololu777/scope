@@ -1,5 +1,5 @@
 import { verificationDiffLabel } from "../../server/verification.mjs";
-import { proportionalHeight } from "../components/board/ViewportPicker";
+import { proportionalHeight } from "../components/board/viewportMath";
 import { applyBoardOp, buildMarkPatch, type BoardOp } from "../lib/boardOps";
 import { inspectAt, readView } from "../lib/frame-api";
 import { measure as measureElement, pageView } from "../lib/inspect";

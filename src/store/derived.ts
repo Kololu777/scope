@@ -1,4 +1,4 @@
-import { proportionalHeight } from "../components/board/ViewportPicker";
+import { proportionalHeight } from "../components/board/viewportMath";
 import {
   inFeedbackView,
   letter,

@@ -20,6 +20,7 @@ export function Dialog({
     return () => el.close();
   }, []);
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- Native <dialog> handles Escape via onCancel; onClick only closes on backdrop click.
     <dialog
       data-scope-component="Dialog"
       data-scope-source="src/Dialog.tsx"

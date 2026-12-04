@@ -1,5 +1,5 @@
-import { useViewState } from "../common/WorkspaceView";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useViewState } from "../common/viewSession";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent } from "react";
 import { Hand, Minus, Plus, Scan } from "lucide-react";
@@ -244,21 +244,29 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
 
   const [viewport, setViewport] = useState({ width: 1, height: 1, header: 44 });
   const [gridManual, setGridManual] = useViewState<Camera | null>("canvas.camera", null);
-  const [stripManual, setStripManual] = useState<Camera | null>(null);
+  const [stripManualState, setStripManualState] = useState<{
+    key: string | undefined;
+    camera: Camera;
+  } | null>(null);
+  const stripManual =
+    isStrip && stripManualState && stripManualState.key === resetCameraKey
+      ? stripManualState.camera
+      : null;
+  const setStripManual = useCallback(
+    (next: Camera | null) =>
+      setStripManualState(next ? { key: resetCameraKey, camera: next } : null),
+    [resetCameraKey],
+  );
   const manual = isStrip ? stripManual : gridManual;
   const setManual = isStrip ? setStripManual : setGridManual;
 
-  useEffect(() => {
-    if (isStrip) setStripManual(null);
-  }, [isStrip, resetCameraKey]);
-
   const [dragCard, setDragCard] = useState<{ id: string; at: Point } | null>(null);
-  const gesture = useRef<Gesture | null>(null);
+  const activeDragCard = free ? dragCard : null;
+  const gestureRef = useRef<Gesture | null>(null);
 
   useLayoutEffect(() => {
     if (!free) {
-      gesture.current = null;
-      setDragCard(null);
+      gestureRef.current = null;
       return;
     }
     const el = ref.current!;
@@ -287,7 +295,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
   const livePositions = new Map<string, Point>(
     surfaces.map((s, i) => [
       s.surfaceKey,
-      dragCard?.id === s.surfaceKey ? dragCard.at : locations[i],
+      activeDragCard?.id === s.surfaceKey ? activeDragCard.at : locations[i],
     ]),
   );
   const edgeKeys = new Set(flowEdges.map((e) => e.from + "->" + e.to));
@@ -341,7 +349,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
   const fitWidth = Math.max(1, fitRight - fitLeft);
   const fitHeight = Math.max(1, fitBottom - fitTop);
   const [paintHost, setPaintHost] = useState<HTMLDivElement | null>(null);
-  const penDown = useRef(false);
+  const penDownRef = useRef(false);
 
   const edge = isStrip ? 24 : 12;
   const maxFitScale = isStrip ? 1.15 : maxZoom;
@@ -361,22 +369,29 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
 
-  function zoom(factor: number, focus: Point) {
-    const old = cameraRef.current;
-    const next = zoomAt(
-      old,
-      focus,
-      Math.min(maxZoom, Math.max(Math.min(0.05, old.scale), old.scale * factor)),
-    );
-    cameraRef.current = next;
-    setManual(next);
-  }
+  const zoom = useCallback(
+    (factor: number, focus: Point) => {
+      const old = cameraRef.current;
+      const next = zoomAt(
+        old,
+        focus,
+        Math.min(maxZoom, Math.max(Math.min(0.05, old.scale), old.scale * factor)),
+      );
+      cameraRef.current = next;
+      setManual(next);
+    },
+    [setManual],
+  );
 
   useEffect(() => {
     if (!free) return;
     const el = ref.current!;
     const wheel = (e: WheelEvent) => {
-      if ((e.target as Element).closest(".canvas-navigation") || gesture.current || penDown.current)
+      if (
+        (e.target as Element).closest(".canvas-navigation") ||
+        gestureRef.current ||
+        penDownRef.current
+      )
         return;
       e.preventDefault();
       const r = el.getBoundingClientRect();
@@ -388,7 +403,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [free, isStrip]);
+  }, [free, zoom]);
 
   function start(e: PointerEvent<HTMLDivElement>) {
     const target = e.target as Element;
@@ -402,14 +417,14 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
       ink.enabled &&
       target.closest(".canvas-marks")
     ) {
-      penDown.current = true;
+      penDownRef.current = true;
       setManual(camera);
       return;
     }
     // Outside candidate cards, active drawing tools do nothing (no stray shapes and no accidental pan).
     if (!tile && e.button === 0 && !hand && ink.enabled && ink.tool !== "select") return;
     if (!tile && e.button === 0) clearSelectionAndTool();
-    if (!free || !e.isPrimary || gesture.current || (e.button !== 0 && e.button !== 1)) return;
+    if (!free || !e.isPrimary || gestureRef.current || (e.button !== 0 && e.button !== 1)) return;
     const moveCard = tile && !hand && e.button === 0;
     if (moveCard && !draggableCards) return;
     if (
@@ -424,7 +439,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    gesture.current = {
+    gestureRef.current = {
       pointerId: e.pointerId,
       start: { x: e.clientX, y: e.clientY },
       camera,
@@ -433,7 +448,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
   }
 
   function move(e: PointerEvent<HTMLDivElement>, finish = false) {
-    const g = gesture.current;
+    const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     const dx = e.clientX - g.start.x,
       dy = e.clientY - g.start.y;
@@ -448,15 +463,18 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
       } else if (Math.hypot(dx, dy) > 2) placeCanvasCard(g.card.id, at);
     } else setManual({ ...g.camera, x: g.camera.x + dx, y: g.camera.y + dy });
     if (finish) {
-      gesture.current = null;
+      gestureRef.current = null;
       setDragCard(null);
     }
   }
 
   const editingId = ink.editing?.id;
+  const editingMarkRef = useRef(ink.editing);
+  editingMarkRef.current = ink.editing;
   useLayoutEffect(() => {
     if (!free || isStrip || !editingId) return;
-    const m = ink.editing!;
+    const m = editingMarkRef.current;
+    if (!m) return;
     const at = cameraRef.current;
     const x = (m.start.x + m.end.x) / 2,
       y = (m.start.y + m.end.y) / 2;
@@ -472,7 +490,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
         y: viewport.height / 2 - y * at.scale,
       });
     }
-  }, [free, isStrip, editingId, viewport.width, viewport.height]);
+  }, [free, isStrip, editingId, viewport.width, viewport.height, setManual]);
 
   const center = { x: viewport.width / 2, y: viewport.height / 2 };
   const actionInvScale =
@@ -494,15 +512,15 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
       onPointerMove={(e) => move(e)}
       onPointerUp={(e) => move(e, true)}
       onPointerUpCapture={() => {
-        penDown.current = false;
+        penDownRef.current = false;
       }}
       onPointerCancelCapture={() => {
-        penDown.current = false;
+        penDownRef.current = false;
       }}
       onLostPointerCapture={(e) => {
-        penDown.current = false;
-        if (gesture.current?.pointerId === e.pointerId) {
-          gesture.current = null;
+        penDownRef.current = false;
+        if (gestureRef.current?.pointerId === e.pointerId) {
+          gestureRef.current = null;
           setDragCard(null);
         }
       }}
@@ -560,7 +578,7 @@ export function BoardStage({ navHost }: { navHost?: HTMLElement | null }) {
               index: i,
               parked: single && !isSelected,
               isSelected,
-              at: dragCard?.id === surface.surfaceKey ? dragCard.at : locations[i],
+              at: activeDragCard?.id === surface.surfaceKey ? activeDragCard.at : locations[i],
             };
           }),
         ].map(({ surface, index, parked, isSelected, at }) => (

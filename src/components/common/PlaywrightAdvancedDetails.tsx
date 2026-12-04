@@ -1,10 +1,5 @@
 import { validUrl } from "../../lib/model";
-import { pwSaveAuth, type PwStepError } from "../../lib/pwClient";
-
-export function formatStepError(se: PwStepError, prefix = ""): string {
-  const stepText = `ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`;
-  return prefix ? `${prefix} / ${stepText}` : stepText;
-}
+import { pwSaveAuth } from "../../lib/pwClient";
 
 export function PlaywrightAdvancedDetails({
   targetUrl,

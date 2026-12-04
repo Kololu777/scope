@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { ChevronRight, Code2, Layers2, PanelRight, Plug, Plus, Zap } from "lucide-react";
-import { ViewportPicker, proportionalHeight } from "./ViewportPicker";
+import { ViewportPicker } from "./ViewportPicker";
+import { proportionalHeight } from "./viewportMath";
 import { SyncViewButton } from "../common/WorkspaceView";
 import {
   AGENT_KIND_META,
@@ -58,11 +59,13 @@ export function BoardHeader() {
   const pillCwd = pillBinding?.cwd || boundAgent?.cwd || "";
   const pillTitle = pillBinding
     ? `${pillLabel} (${AGENT_KIND_META[pillBinding.agentKind].name}) · ${
-        isOnline ? "TUI 接続中" : `未起動 · ${EXECUTION_MODE_LABEL[pillBinding.executionMode]}`
+        isOnline
+          ? "接続中 · すぐ送信"
+          : `未起動 · ${EXECUTION_MODE_LABEL[pillBinding.executionMode]}`
       }${pillCwd ? ` · ${pillCwd}` : ""}`
     : boundAgent
       ? `${pillLabel}${pillCwd ? ` (${pillCwd})` : ""}`
-      : "Agent の紐付け・接続を設定";
+      : "Agent 連携・送信先を設定";
 
   return (
     <header className="topbar">

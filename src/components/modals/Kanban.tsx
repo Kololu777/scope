@@ -106,9 +106,9 @@ export function Kanban({
   onVerify,
   onExportTest,
 }: Props) {
-  const root = useRef<HTMLDivElement>(null),
-    ghost = useRef<HTMLDivElement>(null),
-    session = useRef<Drag | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null),
+    ghostRef = useRef<HTMLDivElement>(null),
+    sessionRef = useRef<Drag | null>(null);
   const [moving, setMoving] = useState<Mark | null>(null),
     [over, setOver] = useState<Destination | null>(null);
   const [last, setLast] = useState<{ id: string; status: WorkStatus } | null>(null);
@@ -120,16 +120,16 @@ export function Kanban({
   const shown = orderedFeedback(board);
 
   function end() {
-    const drag = session.current;
-    session.current = null;
-    if (drag && root.current?.hasPointerCapture(drag.pointer))
-      root.current.releasePointerCapture(drag.pointer);
+    const drag = sessionRef.current;
+    sessionRef.current = null;
+    if (drag && rootRef.current?.hasPointerCapture(drag.pointer))
+      rootRef.current.releasePointerCapture(drag.pointer);
     setMoving(null);
     setOver(null);
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && session.current) {
+      if (e.key === "Escape" && sessionRef.current) {
         e.preventDefault();
         e.stopPropagation();
         end();
@@ -146,9 +146,9 @@ export function Kanban({
     if (!moving) return;
     let frame = 0;
     function paint() {
-      const g = session.current,
-        el = root.current,
-        preview = ghost.current;
+      const g = sessionRef.current,
+        el = rootRef.current,
+        preview = ghostRef.current;
       if (!g || !el || !preview) return;
       preview.style.transform =
         "translate3d(" + (g.x - g.offsetX) + "px," + (g.y - g.offsetY) + "px,0)";
@@ -173,7 +173,7 @@ export function Kanban({
     return () => cancelAnimationFrame(frame);
   }, [moving]);
   function start(e: ReactPointerEvent<HTMLDivElement>) {
-    if (!e.isPrimary || e.button !== 0 || session.current) return;
+    if (!e.isPrimary || e.button !== 0 || sessionRef.current) return;
     const target = e.target as Element;
     if (
       target.closest("button,select,input,a") ||
@@ -184,7 +184,7 @@ export function Kanban({
       mark = board.marks.find((m) => m.id === card?.dataset.noteId);
     if (!card || !mark) return;
     const r = card.getBoundingClientRect();
-    session.current = {
+    sessionRef.current = {
       pointer: e.pointerId,
       mark,
       x: e.clientX,
@@ -202,7 +202,7 @@ export function Kanban({
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function move(e: ReactPointerEvent<HTMLDivElement>) {
-    const g = session.current;
+    const g = sessionRef.current;
     if (!g || g.pointer !== e.pointerId) return;
     g.x = e.clientX;
     g.y = e.clientY;
@@ -216,7 +216,7 @@ export function Kanban({
     setLast({ id: mark.id, status });
   }
   function drop(e: ReactPointerEvent<HTMLDivElement>) {
-    const g = session.current;
+    const g = sessionRef.current;
     if (!g || g.pointer !== e.pointerId) return;
     const next = g.active ? destination(e.currentTarget, e.clientX, e.clientY, g.mark.id) : null;
     end();
@@ -232,17 +232,17 @@ export function Kanban({
       </div>
       <div
         className={"kanban" + (moving ? " dragging" : "")}
-        ref={root}
+        ref={rootRef}
         data-scope-component="Kanban"
         data-scope-source="src/Kanban.tsx"
         onPointerDown={start}
         onPointerMove={move}
         onPointerUp={drop}
         onPointerCancel={(e) => {
-          if (e.pointerId === session.current?.pointer) end();
+          if (e.pointerId === sessionRef.current?.pointer) end();
         }}
         onLostPointerCapture={(e) => {
-          if (e.pointerId === session.current?.pointer) end();
+          if (e.pointerId === sessionRef.current?.pointer) end();
         }}
       >
         {columns.map((status) => {
@@ -335,12 +335,12 @@ export function Kanban({
           );
         })}
       </div>
-      {moving && session.current && (
+      {moving && sessionRef.current && (
         <div
-          ref={ghost}
+          ref={ghostRef}
           className="kanban-card kanban-ghost"
           aria-hidden="true"
-          style={{ width: session.current.width, height: session.current.height }}
+          style={{ width: sessionRef.current.width, height: sessionRef.current.height }}
         >
           <CardContents mark={moving} board={board} />
           <span className="ghost-status">{statusLabels[statusOf(moving)]}</span>

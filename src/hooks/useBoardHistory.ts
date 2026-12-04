@@ -37,7 +37,7 @@ export function useBoardHistory(
   const [current, setCurrent] = useState<Board>(initial);
   const [saved, setSaved] = useState(true);
   const [pwJob, setPwJob] = useState<PwJobEvent | null>(null);
-  const optimisticBoard = useRef(initial);
+  const optimisticBoardRef = useRef(initial);
   const serverBoardRef = useRef<Board>(initialServer);
   const serverRevRef = useRef<number>(-1);
   const inFlightRef = useRef<InFlightOp[]>(initialPending);
@@ -77,7 +77,7 @@ export function useBoardHistory(
         layoutEpochRef.current += 1;
       }
       if (persistCache) setSaved(mirrorBoardCache(key, head));
-      optimisticBoard.current = head;
+      optimisticBoardRef.current = head;
       setCurrent(head);
     },
     [key],
@@ -137,7 +137,7 @@ export function useBoardHistory(
   const applyVerificationReport = useCallback(
     (report: VerificationReport) => {
       for (const item of report.marks) {
-        const mark = optimisticBoard.current.marks.find((m) => m.id === item.markId);
+        const mark = optimisticBoardRef.current.marks.find((m) => m.id === item.markId);
         if (!mark || !acceptsVerification(mark, report)) continue;
         const perSurfaceDiagnostics = Array.isArray(item.diagnostics)
           ? item.diagnostics
@@ -272,6 +272,7 @@ export function useBoardHistory(
     const merged = reconcileGraphSpec(serverBoardRef.current, config);
     if (merged !== serverBoardRef.current) {
       serverBoardRef.current = merged;
+      // eslint-disable-next-line react-you-might-not-need-an-effect/no-derived-state -- Reconciles live Graph JSON updates into serverBoardRef and mirrors to localStorage.
       recompute(true);
     }
   }, [config, recompute]);
@@ -279,8 +280,8 @@ export function useBoardHistory(
   const dispatch = useCallback(
     (op: BoardOp, undoOp?: BoardOp) => {
       if (undoOp) {
-        const preview = applyBoardOp(optimisticBoard.current, op);
-        if (preview === optimisticBoard.current) return;
+        const preview = applyBoardOp(optimisticBoardRef.current, op);
+        if (preview === optimisticBoardRef.current) return;
         pushHistory(op, undoOp);
       }
       sendOp(op);

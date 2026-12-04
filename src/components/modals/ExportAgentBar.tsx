@@ -196,7 +196,7 @@ export function ExportAgentBar({
               )}
               <span className={"dest-state-pill " + (isOnline ? "online" : "offline")}>
                 {isOnline
-                  ? "TUI 接続中"
+                  ? "接続中 · すぐ送信"
                   : selectedBinding
                     ? EXECUTION_MODE_LABEL[selectedBinding.executionMode]
                     : "待機中"}
@@ -207,9 +207,13 @@ export function ExportAgentBar({
         ) : (
           <div className="export-dest-empty">
             <Plug size={14} />
-            <span>
-              <strong className="dest-empty-page">{pageShort}</strong> は Agent 未紐付け
-            </span>
+            <div className="export-dest-empty-copy">
+              <strong>ボタン 1 つで直接送る（任意）</strong>
+              <span>
+                <code className="dest-empty-page">{pageShort}</code> の担当フォルダと Agent
+                を登録すると、コピペなしで直接送信できます。
+              </span>
+            </div>
           </div>
         )}
 
@@ -233,11 +237,11 @@ export function ExportAgentBar({
           {!selectedBinding && !bindings.length && onBindAgent && agents.length > 0 && (
             <select
               className="export-agent-select"
-              aria-label="起動中の TUI Agent を選択"
+              aria-label="起動中の Agent を選択"
               value={boundAgent?.id ?? ""}
               onChange={(e) => void onBindAgent(e.target.value || null)}
             >
-              {!boundAgent && <option value="">起動中 TUI を選択…</option>}
+              {!boundAgent && <option value="">起動中の Agent を選択…</option>}
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label || a.name}
@@ -249,9 +253,7 @@ export function ExportAgentBar({
           {onRegisterBinding && (
             <button
               type="button"
-              className={
-                "btn dest-action-btn" + (!selectedBinding && !boundAgent ? " primary" : "")
-              }
+              className="btn dest-action-btn"
               onClick={() => (formOpen ? setFormOpen(false) : openForm(selectedBinding))}
             >
               {selectedBinding ? (
@@ -271,8 +273,8 @@ export function ExportAgentBar({
             <button
               type="button"
               className="icon dest-manage-btn"
-              title="Agent の紐付け一覧・キューを管理"
-              aria-label="Agent の紐付け一覧・キューを管理"
+              title="Agent 連携・送信キューを管理"
+              aria-label="Agent 連携・送信キューを管理"
               onClick={onOpenAgent}
             >
               <Settings2 size={14} />
@@ -291,11 +293,6 @@ export function ExportAgentBar({
                 : "手動選択"}
             {selectedBinding.cwd ? ` · ${selectedBinding.cwd}` : ""}
           </span>
-          {!isOnline && selectedBinding.executionMode === "real-cli" && (
-            <span className="mono">
-              {AGENT_KIND_META[selectedBinding.agentKind].headlessPreview}
-            </span>
-          )}
         </div>
       )}
 
@@ -303,7 +300,7 @@ export function ExportAgentBar({
         <form className="dest-inline-form" onSubmit={(e) => void handleSave(e)}>
           <div className="dest-form-grid">
             <label>
-              紐付け範囲
+              対象の範囲
               <select
                 value={scopeKind}
                 onChange={(e) => setScopeKind(e.target.value as "page" | "board")}
@@ -313,7 +310,7 @@ export function ExportAgentBar({
               </select>
             </label>
             <label>
-              Agent
+              使う Agent
               <select value={agentKind} onChange={(e) => setAgentKind(e.target.value as AgentKind)}>
                 {AGENT_KINDS.map((k) => (
                   <option key={k} value={k}>
@@ -323,13 +320,14 @@ export function ExportAgentBar({
               </select>
             </label>
             <label>
-              対象リポジトリ (cwd)
+              対象フォルダのパス
               <input
                 type="text"
                 value={cwd}
                 onChange={(e) => setCwd(e.target.value)}
                 placeholder="/path/to/repo"
               />
+              <span className="dest-field-hint">Agent がコードを修正するリポジトリの絶対パス</span>
             </label>
             <label>
               表示名
@@ -340,22 +338,23 @@ export function ExportAgentBar({
                 placeholder="例: Frontend Claude"
                 required
               />
+              <span className="dest-field-hint">画面上や送信キューに表示される名前</span>
             </label>
             <label>
-              TUI 未起動時の動作
+              Agent が閉じているときの動作
               <select
                 value={executionMode}
                 onChange={(e) => setExecutionMode(e.target.value as ExecutionMode)}
               >
-                <option value="real-cli">ヘッドレス自動起動 (CLI)</option>
-                <option value="queue-only">キュー待機のみ (TUI待ち)</option>
-                <option value="mock">モック実行 (動作確認)</option>
+                <option value="real-cli">自動で起動して実行する（おすすめ）</option>
+                <option value="queue-only">起動するまでキューで待つ</option>
+                <option value="mock">モック実行（動作確認用）</option>
               </select>
             </label>
           </div>
           {agents.length > 0 && !cwd && (
             <div className="dest-tui-suggest">
-              <span>起動中 TUI から入力:</span>
+              <span>起動中の Agent から入力:</span>
               {agents.slice(0, 3).map((a) => (
                 <button
                   key={a.id}

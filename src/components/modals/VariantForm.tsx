@@ -1,4 +1,4 @@
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Dialog } from "./Dialog";

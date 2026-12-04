@@ -151,8 +151,9 @@ export function Graphic({
         const box = shape.kind !== "arrow";
         const connector = isConnectorShape(shape);
         const part = i + 1;
+        const shapeKey = `${shape.kind}:${shape.start.x}:${shape.start.y}:${shape.end.x}:${shape.end.y}:${shape.fromPart ?? ""}:${shape.toPart ?? ""}`;
         return (
-          <Fragment key={i}>
+          <Fragment key={shapeKey}>
             <ShapeView
               mark={mark}
               shape={shape}

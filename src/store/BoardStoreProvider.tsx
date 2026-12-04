@@ -1,165 +1,25 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { createStore, type StoreApi } from "zustand/vanilla";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
-import { useViewSession, type ViewSessionHandle } from "../components/common/WorkspaceView";
+import { useViewSession, type ViewSessionHandle } from "../components/common/viewSession";
 import { useBoardHistory } from "../hooks/useBoardHistory";
 import { isEditableEventTarget } from "../lib/inspect";
-import { parseConfig, shapeKinds, type Action } from "../lib/model";
+import { parseConfig, shapeKinds, type Action, type Config } from "../lib/model";
 import { loadSnapshotDiagnostics } from "../lib/pwClient";
 import {
   reconcileFeedback,
   watchReleasedFeedback,
   type FeedbackResolution,
 } from "../lib/releasedFeedback";
-import { deviceCatalog } from "../lib/responsive";
 import { detectFlowEdgesAsync, mergeFlowEdges } from "../lib/routes";
 import { collectVariantSnapshots } from "../lib/surface";
-import { createBoardActionsSlice } from "./boardActionsSlice";
+import {
+  BoardStoreContext,
+  VIEW_STATE_BINDINGS,
+  createBoardStore,
+  type BoardStore,
+} from "./boardStore";
 import { computeDerived } from "./derived";
-import { createDiagnosticsSlice } from "./diagnosticsSlice";
-import { createInspectSlice } from "./inspectSlice";
-import type { BoardHistoryBridge, BoardInit, BoardRuntimeRefs, BoardStoreState } from "./types";
-import { createUiSlice, type SliceSet } from "./uiSlice";
-
-export type BoardStore = StoreApi<BoardStoreState>;
-
-const VIEW_STATE_BINDINGS: ReadonlyArray<{
-  key: string;
-  read: (s: BoardStoreState) => unknown;
-  write: (s: BoardStoreState, value: unknown) => Partial<BoardStoreState>;
-}> = [
-  {
-    key: "grid.scale",
-    read: (s) => s.displayScale,
-    write: (_s, v) => ({ displayScale: v as BoardStoreState["displayScale"] }),
-  },
-  {
-    key: "feedbackView",
-    read: (s) => s.feedbackView,
-    write: (_s, v) => ({ feedbackView: v as BoardStoreState["feedbackView"] }),
-  },
-  { key: "candidate", read: (s) => s.selected, write: (_s, v) => ({ selected: v as string }) },
-  { key: "mark", read: (s) => s.markId, write: (_s, v) => ({ markId: v as string | null }) },
-  { key: "tool", read: (s) => s.tool, write: (_s, v) => ({ tool: v as BoardStoreState["tool"] }) },
-  { key: "annotate", read: (s) => s.annotate, write: (_s, v) => ({ annotate: Boolean(v) }) },
-  {
-    key: "tab",
-    read: (s) => s.tab,
-    write: (_s, v) => ({ tab: v === "diagnostics" ? "diagnostics" : "notes" }),
-  },
-  { key: "view", read: (s) => s.view, write: (_s, v) => ({ view: v as BoardStoreState["view"] }) },
-  {
-    key: "canvas.responsive",
-    read: (s) => s.responsiveCanvas,
-    write: (_s, v) => ({ responsiveCanvas: Boolean(v) }),
-  },
-  {
-    key: "canvas.flowLines",
-    read: (s) => s.showFlowLines,
-    write: (_s, v) => ({ showFlowLines: Boolean(v) }),
-  },
-  {
-    key: "modal",
-    read: (s) => s.modal,
-    write: (_s, v) => ({ modal: v as BoardStoreState["modal"] }),
-  },
-  { key: "hand", read: (s) => s.hand, write: (_s, v) => ({ hand: Boolean(v) }) },
-  { key: "inspector", read: (s) => s.inspector, write: (_s, v) => ({ inspector: Boolean(v) }) },
-  { key: "color", read: (s) => s.color, write: (_s, v) => ({ color: v as string }) },
-  {
-    key: "measure",
-    read: (s) => s.measure,
-    write: (_s, v) => ({ measure: v as BoardStoreState["measure"] }),
-  },
-];
-
-function createBoardStore(
-  init: BoardInit,
-  initialHistory: BoardHistoryBridge,
-  pendingView: Map<string, unknown> | undefined,
-): BoardStore {
-  const defaultDeviceId = deviceCatalog(init.baseConfig.responsive)[0].id;
-  const refs: BoardRuntimeRefs = {
-    frames: new Map(),
-    responsiveFrames: new Map(),
-    measureToken: 0,
-  };
-
-  return createStore<BoardStoreState>()((rawSet, get) => {
-    const set: SliceSet = (partial) => {
-      rawSet((prev) => {
-        const patch = typeof partial === "function" ? partial(prev) : partial;
-        if (!patch || Object.keys(patch).length === 0) return prev;
-        const merged = { ...prev, ...patch };
-        const derived = computeDerived(merged, prev);
-        return { ...merged, ...derived };
-      });
-    };
-
-    const ui = createUiSlice(
-      set,
-      get,
-      init,
-      initialHistory.rawBoard.variants,
-      pendingView,
-      defaultDeviceId,
-    );
-    const diagnostics = createDiagnosticsSlice(set, get);
-    const inspect = createInspectSlice(set, get, pendingView);
-    const boardActions = createBoardActionsSlice(set, get);
-
-    const base = {
-      ...init,
-      ...initialHistory,
-      ...ui,
-      ...diagnostics,
-      ...inspect,
-      ...boardActions,
-      refs,
-      _syncHistory: (history: BoardHistoryBridge) => {
-        set((prev) => {
-          const changed = (Object.keys(history) as Array<keyof BoardHistoryBridge>).some(
-            (k) => prev[k] !== history[k],
-          );
-          return changed ? history : {};
-        });
-      },
-      _syncInit: (nextInit: BoardInit) => {
-        set((prev) => {
-          const changed = (Object.keys(nextInit) as Array<keyof BoardInit>).some(
-            (k) => prev[k] !== nextInit[k],
-          );
-          return changed ? nextInit : {};
-        });
-      },
-    };
-
-    const derived = computeDerived(base);
-    return { ...base, ...derived };
-  });
-}
-
-const BoardStoreContext = createContext<BoardStore | null>(null);
-
-export function useBoardStoreApi(): BoardStore {
-  const store = useContext(BoardStoreContext);
-  if (!store) throw new Error("useBoardStoreApi must be used within BoardStoreProvider");
-  return store;
-}
-
-export function useBoardStore<T>(selector: (state: BoardStoreState) => T): T {
-  const store = useBoardStoreApi();
-  return useStore(store, selector);
-}
+import type { BoardHistoryBridge, BoardInit } from "./types";
 
 function useViewSessionBridge(store: BoardStore, session: ViewSessionHandle | null) {
   useLayoutEffect(() => {
@@ -252,14 +112,14 @@ function BoardRuntimeEffects({ store }: { store: BoardStore }) {
   }, [agentUpdates, editingModal, rawBoard.appliedAgentUpdates, rawBoard.marks, store]);
 
   // 4. Flow edge scanning
-  const flowToken = useRef(0);
+  const flowTokenRef = useRef(0);
   useEffect(() => {
     if (normalizedView !== "canvas" || responsiveCanvas || !showFlowLines) return;
     const rescan = () => {
-      const token = ++flowToken.current;
+      const token = ++flowTokenRef.current;
       const state = store.getState();
       void detectFlowEdgesAsync(state.board.variants, state.refs.frames).then((edges) => {
-        if (token === flowToken.current) {
+        if (token === flowTokenRef.current) {
           store
             .getState()
             .setFlowEdges(mergeFlowEdges(state.board.variants, state.baseConfig.edges, edges));
@@ -403,10 +263,14 @@ function BoardRuntimeEffects({ store }: { store: BoardStore }) {
 
 export function BoardStoreProvider({ init, children }: { init: BoardInit; children: ReactNode }) {
   const session = useViewSession();
-  const [liveConfig, setLiveConfig] = useState(init.baseConfig);
-  useEffect(() => {
-    setLiveConfig(init.baseConfig);
-  }, [init.baseConfig]);
+  const [liveConfigOverride, setLiveConfigOverride] = useState<{
+    base: Config;
+    live: Config;
+  } | null>(null);
+  const liveConfig =
+    liveConfigOverride && liveConfigOverride.base === init.baseConfig
+      ? liveConfigOverride.live
+      : init.baseConfig;
 
   const effectiveInit: BoardInit =
     liveConfig === init.baseConfig
@@ -427,16 +291,22 @@ export function BoardStoreProvider({ init, children }: { init: BoardInit; childr
         .then((raw) => {
           if (!raw) return;
           const parsed = parseConfig(raw, { baseConfigUrl: configUrl, specSlug: slug });
-          setLiveConfig((prev) => ({
-            ...parsed,
-            ...(prev.feedbackResolutions?.length && !parsed.feedbackResolutions?.length
-              ? { feedbackResolutions: prev.feedbackResolutions }
-              : {}),
-          }));
+          setLiveConfigOverride((prev) => {
+            const current = prev && prev.base === init.baseConfig ? prev.live : init.baseConfig;
+            return {
+              base: init.baseConfig,
+              live: {
+                ...parsed,
+                ...(current.feedbackResolutions?.length && !parsed.feedbackResolutions?.length
+                  ? { feedbackResolutions: current.feedbackResolutions }
+                  : {}),
+              },
+            };
+          });
         })
         .catch(() => {});
     },
-    [init.baseConfig.specSlug],
+    [init.baseConfig],
   );
 
   const rawHistory = useBoardHistory(init.storageKey, liveConfig, handleArtifactUpdated);
@@ -474,29 +344,51 @@ export function BoardStoreProvider({ init, children }: { init: BoardInit; childr
     store.getState()._syncHistory(historyBridge);
   });
 
+  const {
+    storageKey,
+    baseConfig,
+    selfReview,
+    customId,
+    defaultView,
+    defaultAnnotate,
+    flowLayout,
+    initialPositions,
+    renderGuide,
+  } = effectiveInit;
+
   useLayoutEffect(() => {
-    store.getState()._syncInit(effectiveInit);
+    store.getState()._syncInit({
+      storageKey,
+      baseConfig,
+      selfReview,
+      customId,
+      defaultView,
+      defaultAnnotate,
+      flowLayout,
+      initialPositions,
+      renderGuide,
+    });
     if (liveConfig.specSlug) {
       store.getState().bumpFlowScanTick();
     }
   }, [
     store,
-    effectiveInit.storageKey,
-    effectiveInit.baseConfig,
-    effectiveInit.selfReview,
-    effectiveInit.customId,
-    effectiveInit.defaultView,
-    effectiveInit.defaultAnnotate,
-    effectiveInit.flowLayout,
-    effectiveInit.initialPositions,
-    effectiveInit.renderGuide,
+    storageKey,
+    baseConfig,
+    selfReview,
+    customId,
+    defaultView,
+    defaultAnnotate,
+    flowLayout,
+    initialPositions,
+    renderGuide,
     liveConfig.specSlug,
   ]);
 
   return (
-    <BoardStoreContext.Provider value={store}>
+    <BoardStoreContext value={store}>
       <BoardRuntimeEffects store={store} />
       {children}
-    </BoardStoreContext.Provider>
+    </BoardStoreContext>
   );
 }

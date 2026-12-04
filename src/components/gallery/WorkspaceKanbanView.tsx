@@ -182,50 +182,56 @@ export function WorkspaceKanbanView({
           setDropTarget(null);
         }}
       >
-        <header
-          className="entry-byline"
-          onClick={selecting ? () => onToggleSelect(w.id) : undefined}
-        >
-          {selecting ? (
+        {selecting ? (
+          <div
+            className="entry-byline"
+            role="button"
+            tabIndex={0}
+            aria-pressed={isSelected}
+            onClick={() => onToggleSelect(w.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onToggleSelect(w.id);
+              }
+            }}
+          >
             <span className="genre-link">
               <Hash size={13} />
               {category}
             </span>
-          ) : (
+            <span className={"gd-check" + (isSelected ? " checked" : "")} aria-hidden="true">
+              {isSelected && <Check size={13} />}
+            </span>
+          </div>
+        ) : (
+          <header className="entry-byline">
             <a className="genre-link" href={galleryUrl(category, layout)} draggable={false}>
               <Hash size={13} />
               {category}
             </a>
-          )}
-          {selecting ? (
-            <span className={"gd-check" + (isSelected ? " checked" : "")} aria-hidden="true">
-              {isSelected && <Check size={13} />}
-            </span>
-          ) : (
-            <>
-              {canAck && (
-                <button
-                  type="button"
-                  className="ws-ack-btn"
-                  aria-label={w.name + " を確認OKにする"}
-                  title="確認OK（アーカイブへ移動）"
-                  onClick={() => onMarkReviewed(w.id)}
-                >
-                  <CheckCircle2 size={13} />
-                  確認OK
-                </button>
-              )}
+            {canAck && (
               <button
-                className="icon tiny"
-                aria-label={w.name + " のジャンルを変更"}
-                title="ジャンルを変更"
-                onClick={() => onEditGenre(w.id)}
+                type="button"
+                className="ws-ack-btn"
+                aria-label={w.name + " を確認OKにする"}
+                title="確認OK（アーカイブへ移動）"
+                onClick={() => onMarkReviewed(w.id)}
               >
-                <Pencil size={13} />
+                <CheckCircle2 size={13} />
+                確認OK
               </button>
-            </>
-          )}
-        </header>
+            )}
+            <button
+              className="icon tiny"
+              aria-label={w.name + " のジャンルを変更"}
+              title="ジャンルを変更"
+              onClick={() => onEditGenre(w.id)}
+            >
+              <Pencil size={13} />
+            </button>
+          </header>
+        )}
         {selecting ? (
           <button
             type="button"

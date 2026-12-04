@@ -1,7 +1,8 @@
 import { Monitor, RotateCw, Smartphone } from "lucide-react";
 import type { Size } from "../../lib/model";
 import { Dialog } from "../modals/Dialog";
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
+import { proportionalHeight } from "./viewportMath";
 
 const portraitSizes = [
   { name: "スマホ縦", width: 390, height: 844 },
@@ -9,9 +10,6 @@ const portraitSizes = [
   { name: "縦型 FHD", width: 1080, height: 1920 },
 ];
 
-export function proportionalHeight(width: number, base: Size) {
-  return Math.max(1, Math.min(8192, Math.round((width * base.height) / base.width)));
-}
 function dimensions(size: Size) {
   return size.width + " × " + size.height;
 }

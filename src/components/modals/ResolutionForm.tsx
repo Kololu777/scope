@@ -1,6 +1,6 @@
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
 import { Dialog } from "./Dialog";
-import { submitAnnotation } from "../board/AnnotationKeys";
+import { submitAnnotation } from "../../lib/annotationKeys";
 import { names } from "../../lib/model";
 import type { Mark } from "../../lib/model";
 

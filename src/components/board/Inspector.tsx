@@ -1,6 +1,6 @@
 import { verificationDiffLabel } from "../../../server/verification.mjs";
-import { useEffect, useMemo, useState } from "react";
-import { useViewState } from "../common/WorkspaceView";
+import { useMemo, useState } from "react";
+import { useViewState } from "../common/viewSession";
 import {
   AlertTriangle,
   Camera,
@@ -37,7 +37,7 @@ import { useBoardStore } from "../../store/boardStore";
 import { inspectCapabilityLabel } from "../../store/derived";
 import { selectedDiagnosticKeysFor } from "../../store/diagnosticsSlice";
 import { FeedbackFilter } from "../common/FeedbackFilter";
-import { icons } from "./DrawingTools";
+import { icons } from "./toolIcons";
 
 export function Inspector() {
   const renderGuide = useBoardStore((s) => s.renderGuide);
@@ -100,10 +100,14 @@ export function Inspector() {
   const selectedDiagnostics = listedDiagnostics.filter((d) =>
     selectedDiagnosticKeys.has(diagnosticKey(d)),
   );
-  const [layoutOpen, setLayoutOpen] = useState(false);
-  useEffect(() => {
-    if (activeMeasure || inspectMode || layoutError) setLayoutOpen(true);
-  }, [activeMeasure, inspectMode, layoutError]);
+  const layoutAutoKey = `${activeMeasure?.selector ?? ""}:${inspectMode ? "1" : "0"}:${layoutError ?? ""}`;
+  const hasLayoutAuto = Boolean(activeMeasure || inspectMode || layoutError);
+  const [layoutToggle, setLayoutToggle] = useState<{ key: string; open: boolean }>({
+    key: "",
+    open: false,
+  });
+  const layoutOpen =
+    layoutToggle.key === layoutAutoKey ? layoutToggle.open : hasLayoutAuto || layoutToggle.open;
   const capLabel = inspectCapabilityLabel(inspectCapability, true);
 
   return (
@@ -131,7 +135,7 @@ export function Inspector() {
           type="button"
           className="layout-slot-head"
           aria-expanded={layoutOpen}
-          onClick={() => setLayoutOpen((v) => !v)}
+          onClick={() => setLayoutToggle({ key: layoutAutoKey, open: !layoutOpen })}
         >
           <span className="layout-slot-title">
             <ScanLine size={13} />
@@ -428,13 +432,13 @@ export function Inspector() {
                   </button>
                 </div>
                 <ul className="diagnostics-list">
-                  {listedDiagnostics.map((d, idx) => {
+                  {listedDiagnostics.map((d) => {
                     const key = diagnosticKey(d);
                     const checked = selectedDiagnosticKeys.has(key);
                     const hovered = hoveredDiagnosticKey === key;
                     return (
                       <li
-                        key={`${key}-${idx}`}
+                        key={`${key}:${d.rect ? `${d.rect.x},${d.rect.y}` : (d.selector ?? "")}`}
                         className={
                           "diag-item " +
                           d.severity +

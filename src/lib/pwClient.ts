@@ -311,3 +311,8 @@ export async function inspectSnapshotAt(
   const nodes = await loadSnapshotDomMap(snapshot.domMapUrl);
   return hitTestDomNodes(nodes, point);
 }
+
+export function formatStepError(se: PwStepError, prefix = ""): string {
+  const stepText = `ステップ ${se.index + 1} (${se.action}${se.selector ? " " + se.selector : ""}): ${se.message}`;
+  return prefix ? `${prefix} / ${stepText}` : stepText;
+}

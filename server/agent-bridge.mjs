@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createAgentRegistryStore,
   inferAgentKind,
@@ -36,6 +37,7 @@ import {
 import { createPlaywrightWorker } from "./pw-worker.mjs";
 import { attachWebSocketPath } from "./ws-server.mjs";
 
+const SCOPE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_UPDATES = 500;
 const KEEPALIVE_MS = 15_000;
 const VALID_STATUS = new Set(["doing", "done"]);
@@ -961,6 +963,19 @@ export function createAgentBridge(options = {}) {
   }
 
   async function handleAgentRoute(method, path, url, req, res) {
+    if (method === "GET" && path === "/api/agent/setup") {
+      if (!isAllowedBrowserGet(req)) {
+        sendJson(res, 403, { error: "Forbidden cross-site request" });
+        return true;
+      }
+      sendJson(res, 200, {
+        scopeRoot: SCOPE_ROOT,
+        tuiScript: join(SCOPE_ROOT, "scripts", "scope-tui"),
+        mcpScript: join(SCOPE_ROOT, "scripts", "scope-mcp.mjs"),
+      });
+      return true;
+    }
+
     if (method === "GET" && path === "/api/agent/agents") {
       sendJson(res, 200, { agents: serializeAgents() });
       return true;

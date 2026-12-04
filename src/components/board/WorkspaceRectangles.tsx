@@ -41,9 +41,9 @@ function contains(r: DOMRect, p: Point) {
 // In self-review a rectangle can cross the border of an iframe. Keep one pointer
 // owner until release, then determine which coordinate system contains the drag.
 export function WorkspaceRectangles(props: Props) {
-  const latest = useRef(props);
-  latest.current = props;
-  const layer = useRef<HTMLDivElement>(null);
+  const latestRef = useRef(props);
+  latestRef.current = props;
+  const layerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<{ a: Point; b: Point } | null>(null);
   const [size, setSize] = useState(viewport);
   const [view, setView] = useState(() => pageView(window));
@@ -60,7 +60,7 @@ export function WorkspaceRectangles(props: Props) {
   }, []);
   useEffect(() => {
     if (!props.armed) return;
-    const host = layer.current!;
+    const host = layerRef.current!;
     let press: {
       id: number;
       start: Point;
@@ -76,7 +76,7 @@ export function WorkspaceRectangles(props: Props) {
         e.button !== 0 ||
         !(e.target instanceof Element) ||
         e.target.closest(
-          (latest.current.outerOnly ? ".rect-editor,.tool-dock," : ".infinite-stage,") +
+          (latestRef.current.outerOnly ? ".rect-editor,.tool-dock," : ".infinite-stage,") +
             "dialog,input,textarea,select,[contenteditable=true]",
         )
       )
@@ -122,16 +122,16 @@ export function WorkspaceRectangles(props: Props) {
       e.stopPropagation();
       clear();
       if (!drew) {
-        if (!control) latest.current.onDisarm();
+        if (!control) latestRef.current.onDisarm();
         return;
       }
       const box = preview?.getBoundingClientRect(),
         id = preview?.closest<HTMLElement>("[data-variant-id]")?.dataset.variantId;
-      if (!latest.current.outerOnly && box && id && contains(box, start) && contains(box, end)) {
-        latest.current.onDraw(id, normalized(start, box), normalized(end, box));
+      if (!latestRef.current.outerOnly && box && id && contains(box, start) && contains(box, end)) {
+        latestRef.current.onDraw(id, normalized(start, box), normalized(end, box));
       } else {
         const screen = { left: 0, top: 0, ...viewport() };
-        latest.current.onDraw(null, normalized(start, screen), normalized(end, screen));
+        latestRef.current.onDraw(null, normalized(start, screen), normalized(end, screen));
       }
     }
     function cancel(e: PointerEvent) {
@@ -157,7 +157,7 @@ export function WorkspaceRectangles(props: Props) {
   return (
     <div
       className={"outer-ink" + (props.armed ? " is-drawing" : "")}
-      ref={layer}
+      ref={layerRef}
       data-outer-annotations=""
     >
       {!!props.marks.length && (

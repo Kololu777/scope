@@ -59,7 +59,7 @@ export function GenreIconEditor({
   const [json, setJson] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const revision = useRef(0);
+  const revisionRef = useRef(0);
   let draft: GenreIcon | undefined;
   if (mode === "json") {
     try {
@@ -72,7 +72,7 @@ export function GenreIconEditor({
   } else if (text.trim()) draft = { text: text.trim(), color };
   function choose(next: typeof mode) {
     if (next === mode) return;
-    revision.current++;
+    revisionRef.current++;
     setBusy(false);
     setError("");
     if (next === "json")
@@ -80,12 +80,12 @@ export function GenreIconEditor({
     setMode(next);
   }
   function close() {
-    revision.current++;
+    revisionRef.current++;
     onClose();
   }
   async function save() {
     if (!draft || busy) return;
-    const token = ++revision.current;
+    const token = ++revisionRef.current;
     setBusy(true);
     setError("");
     try {
@@ -94,11 +94,11 @@ export function GenreIconEditor({
         img.src = draft.image;
         await img.decode();
       }
-      if (token !== revision.current) return;
+      if (token !== revisionRef.current) return;
       localStorage.setItem(genreIconKey(genre), JSON.stringify(draft));
       onSave();
     } catch {
-      if (token === revision.current) {
+      if (token === revisionRef.current) {
         setError("画像の読み込みか保存に失敗しました。画像と空き容量を確認してください。");
         setBusy(false);
       }
@@ -175,16 +175,16 @@ export function GenreIconEditor({
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
-                const token = ++revision.current;
+                const token = ++revisionRef.current;
                 setError("");
                 setBusy(true);
                 try {
                   const data = await squareIcon(file);
-                  if (token === revision.current) setImage(data);
+                  if (token === revisionRef.current) setImage(data);
                 } catch {
-                  if (token === revision.current) setError("この画像を読み込めませんでした。");
+                  if (token === revisionRef.current) setError("この画像を読み込めませんでした。");
                 } finally {
-                  if (token === revision.current) setBusy(false);
+                  if (token === revisionRef.current) setBusy(false);
                 }
               }}
             />
@@ -217,7 +217,7 @@ export function GenreIconEditor({
               type="button"
               onClick={() => {
                 try {
-                  revision.current++;
+                  revisionRef.current++;
                   localStorage.removeItem(genreIconKey(genre));
                   onSave();
                 } catch {

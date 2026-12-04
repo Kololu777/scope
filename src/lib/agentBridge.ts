@@ -139,10 +139,27 @@ export const AGENT_KIND_META: Record<
 };
 
 export const EXECUTION_MODE_LABEL: Record<ExecutionMode, string> = {
-  "real-cli": "ヘッドレス自動起動",
-  "queue-only": "キュー待機のみ",
+  "real-cli": "自動起動して実行",
+  "queue-only": "起動待ちキュー",
   mock: "モック実行",
 };
+
+export type AgentSetupInfo = {
+  scopeRoot: string;
+  tuiScript: string;
+  mcpScript: string;
+};
+
+let cachedSetupPromise: Promise<AgentSetupInfo | null> | null = null;
+
+export function fetchAgentSetupInfo(): Promise<AgentSetupInfo | null> {
+  if (!cachedSetupPromise) {
+    cachedSetupPromise = fetch("/api/agent/setup")
+      .then((res) => (res.ok ? (res.json() as Promise<AgentSetupInfo>) : null))
+      .catch(() => null);
+  }
+  return cachedSetupPromise;
+}
 
 export const JOB_STATUS_LABEL: Record<JobStatus, string> = {
   queued: "待機中",

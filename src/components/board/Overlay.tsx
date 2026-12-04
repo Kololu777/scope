@@ -111,24 +111,86 @@ export function Overlay(p: Props) {
   } | null>(null);
   const [pendingConnect, setPendingConnect] = useState<PendingConnect | null>(null);
   const [outerHover, setOuterHover] = useState<OuterHit | null>(null);
-  const gesture = useRef<Gesture | null>(null);
+  const gestureRef = useRef<Gesture | null>(null);
+  const editingMark = p.editingMarkId ? p.marks.find((m) => m.id === p.editingMarkId) : undefined;
+  const onPendingChange = p.onPendingConnectChange;
+  const onInteractingChange = p.onInteractingChange;
+  const interactionRef = useRef({
+    draft: false,
+    pull: false,
+    pending: false,
+    editing: Boolean(editingMark),
+  });
+  interactionRef.current.editing = Boolean(editingMark);
 
-  function abortGesture() {
-    const g = gesture.current;
+  const syncInteraction = useCallback(
+    (patch: Partial<{ draft: boolean; pull: boolean; pending: boolean }>) => {
+      const state = interactionRef.current;
+      if (patch.draft !== undefined) state.draft = patch.draft;
+      if (patch.pull !== undefined) state.pull = patch.pull;
+      if (patch.pending !== undefined) {
+        state.pending = patch.pending;
+        onPendingChange?.(patch.pending);
+      }
+      onInteractingChange?.(state.editing && (state.draft || state.pull || state.pending));
+    },
+    [onPendingChange, onInteractingChange],
+  );
+
+  const updateDraft = useCallback(
+    (next: Mark | null) => {
+      setDraft(next);
+      syncInteraction({ draft: Boolean(next) });
+    },
+    [syncInteraction],
+  );
+
+  const updatePullLine = useCallback(
+    (
+      next: {
+        fromPart: number;
+        targetKind: "rectangle" | "ellipse";
+        end: Point;
+      } | null,
+    ) => {
+      setPullLine(next);
+      syncInteraction({ pull: Boolean(next) });
+    },
+    [syncInteraction],
+  );
+
+  const updatePendingConnect = useCallback(
+    (next: PendingConnect | null) => {
+      setPendingConnect(next);
+      syncInteraction({ pending: Boolean(next) });
+    },
+    [syncInteraction],
+  );
+
+  const abortGesture = useCallback(() => {
+    const g = gestureRef.current;
     if (g && overlayRef.current?.hasPointerCapture?.(g.id)) {
       overlayRef.current.releasePointerCapture(g.id);
     }
-    gesture.current = null;
-    setDraft(null);
-    setPullLine(null);
+    gestureRef.current = null;
+    updateDraft(null);
+    updatePullLine(null);
     setOuterHover(null);
-  }
+  }, [updateDraft, updatePullLine]);
+
+  // Reset parent interaction flags if this overlay unmounts mid-gesture (e.g. tool switch or navigation).
+  useEffect(() => {
+    return () => {
+      onPendingChange?.(false);
+      onInteractingChange?.(false);
+    };
+  }, [onPendingChange, onInteractingChange]);
 
   // Pressing Escape during an active drag aborts the move/draw immediately and prevents commit on pointerup.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      const g = gesture.current;
+      const g = gestureRef.current;
       if (!g) return;
       abortGesture();
       e.preventDefault();
@@ -136,9 +198,8 @@ export function Overlay(p: Props) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [abortGesture]);
 
-  const editingMark = p.editingMarkId ? p.marks.find((m) => m.id === p.editingMarkId) : undefined;
   const editingVisible = editingMark ? visibleMark(editingMark, p.view, p.size) : null;
   const editingBoxes = editingVisible ? markBoxes(editingVisible) : [];
   const isArrowConnectMode =
@@ -156,27 +217,10 @@ export function Overlay(p: Props) {
       (editingVisible.kind === "comment" && p.tool === "select"));
   const canConnect = isOuterConnectMode || isArrowConnectMode;
   const activePending =
-    pendingConnect && editingVisible && pendingConnect.markId === editingVisible.id
+    canConnect && pendingConnect && editingVisible && pendingConnect.markId === editingVisible.id
       ? pendingConnect
       : null;
-
-  const onPendingChange = p.onPendingConnectChange;
-  useEffect(() => {
-    onPendingChange?.(!!activePending);
-    return () => onPendingChange?.(false);
-  }, [activePending, onPendingChange]);
-
-  const isInteracting = !!editingMark && (!!pullLine || !!activePending || !!draft);
-  const onInteractingChange = p.onInteractingChange;
-  useEffect(() => {
-    onInteractingChange?.(isInteracting);
-    return () => onInteractingChange?.(false);
-  }, [isInteracting, onInteractingChange]);
-
-  useEffect(() => {
-    if (!canConnect && pendingConnect) setPendingConnect(null);
-    if (!isOuterConnectMode && outerHover) setOuterHover(null);
-  }, [canConnect, pendingConnect, isOuterConnectMode, outerHover]);
+  const activeOuterHover = isOuterConnectMode ? outerHover : null;
 
   const onConnect = p.onConnect;
   const commitSameSizeBox = useCallback(
@@ -190,9 +234,9 @@ export function Overlay(p: Props) {
         sameSizeBoxAt(from, pending.tip),
         pending.targetKind,
       );
-      setPendingConnect(null);
+      updatePendingConnect(null);
     },
-    [onConnect],
+    [onConnect, updatePendingConnect],
   );
 
   // Escape cancels a landed arrow tip without closing the open editor; Enter places same-size box.
@@ -205,7 +249,7 @@ export function Overlay(p: Props) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        setPendingConnect(null);
+        updatePendingConnect(null);
       } else if (e.key === "Enter" && !inInput && !e.isComposing) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -214,7 +258,7 @@ export function Overlay(p: Props) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [activePending, editingVisible, onConnect, commitSameSizeBox]);
+  }, [activePending, editingVisible, onConnect, commitSameSizeBox, updatePendingConnect]);
 
   function point(e: ReactPointerEvent<HTMLDivElement>): Point {
     const r = e.currentTarget.getBoundingClientRect(),
@@ -226,12 +270,12 @@ export function Overlay(p: Props) {
   }
 
   function startGesture(e: ReactPointerEvent<HTMLDivElement>, next: Gesture) {
-    gesture.current = next;
+    gestureRef.current = next;
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
   function down(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || gesture.current) return;
+    if (e.button !== 0 || gestureRef.current) return;
     const a = point(e);
     if (p.inspect) {
       p.onInspect?.(a);
@@ -384,7 +428,7 @@ export function Overlay(p: Props) {
   }
 
   function move(e: ReactPointerEvent<HTMLDivElement>) {
-    const g = gesture.current;
+    const g = gestureRef.current;
     const b = point(e);
     if (!g) {
       if (isOuterConnectMode && editingVisible && !activePending) {
@@ -404,11 +448,11 @@ export function Overlay(p: Props) {
     }
     switch (g.mode) {
       case "connect":
-        setPullLine({ fromPart: g.fromPart, targetKind: g.targetKind, end: b });
+        updatePullLine({ fromPart: g.fromPart, targetKind: g.targetKind, end: b });
         return;
       case "pendingBox":
         if (activePending && editingVisible) {
-          setDraft({
+          updateDraft({
             id: "draft",
             num: editingVisible.num,
             variant: p.variant,
@@ -425,14 +469,14 @@ export function Overlay(p: Props) {
         if (!resolved) return;
         const m = visibleMark(resolved.base, p.view, p.size);
         if (!m) return;
-        setDraft(
+        updateDraft(
           transformMark(m, b.x - g.start.x, b.y - g.start.y, g.corner, resolved.resolvedPart),
         );
         return;
       }
       case "draw":
         if (p.tool !== "select") {
-          setDraft({
+          updateDraft({
             id: "draft",
             num: p.nextNumber ?? p.marks.length + 1,
             variant: p.variant,
@@ -448,11 +492,11 @@ export function Overlay(p: Props) {
   }
 
   function up(e: ReactPointerEvent<HTMLDivElement>) {
-    const g = gesture.current;
+    const g = gestureRef.current;
     if (!g || g.id !== e.pointerId) return;
-    gesture.current = null;
-    setDraft(null);
-    setPullLine(null);
+    gestureRef.current = null;
+    updateDraft(null);
+    updatePullLine(null);
     const b = point(e);
     const r = e.currentTarget.getBoundingClientRect();
 
@@ -468,7 +512,7 @@ export function Overlay(p: Props) {
         if (targetBox) {
           p.onConnect(g.fromPart, b, targetBox.part);
         } else {
-          setPendingConnect({
+          updatePendingConnect({
             markId: editingVisible.id,
             fromPart: g.fromPart,
             targetKind: g.targetKind,
@@ -490,7 +534,7 @@ export function Overlay(p: Props) {
             { start: g.start, end: b },
             activePending.targetKind,
           );
-          setPendingConnect(null);
+          updatePendingConnect(null);
         }
         return;
       }
@@ -584,7 +628,9 @@ export function Overlay(p: Props) {
               active={isEdited ? !isArrowConnectMode : p.selected === m.id}
               editableMove={!isDraftTarget && isEdited && isOuterConnectMode}
               arrowSource={!isDraftTarget && isEdited && isArrowConnectMode}
-              glowPart={!isDraftTarget && isEdited && outerHover ? outerHover.part : null}
+              glowPart={
+                !isDraftTarget && isEdited && activeOuterHover ? activeOuterHover.part : null
+              }
             />
           )
         );
@@ -627,7 +673,10 @@ export function Overlay(p: Props) {
               },
             ];
             return anchors
-              .filter((item) => !(outerHover?.part === box.part && outerHover.side === item.side))
+              .filter(
+                (item) =>
+                  !(activeOuterHover?.part === box.part && activeOuterHover.side === item.side),
+              )
               .map((item) => (
                 <span
                   key={`anchor-${box.part}-${item.side}`}
@@ -650,7 +699,7 @@ export function Overlay(p: Props) {
               ));
           })}
           {editingVisible.kind === "comment" &&
-            !(outerHover?.part === 0 && outerHover.side === "ring") &&
+            !(activeOuterHover?.part === 0 && activeOuterHover.side === "ring") &&
             (
               [
                 { side: "top", dx: 0, dy: -22 },
@@ -678,14 +727,14 @@ export function Overlay(p: Props) {
                 +
               </span>
             ))}
-          {outerHover && (
+          {activeOuterHover && (
             <span
               className="outer-connect-dot"
               style={
                 {
                   "--ink": editingVisible.color,
-                  left: outerHover.dot.x * 100 + "%",
-                  top: outerHover.dot.y * 100 + "%",
+                  left: activeOuterHover.dot.x * 100 + "%",
+                  top: activeOuterHover.dot.y * 100 + "%",
                 } as CSSProperties
               }
               aria-hidden="true"
@@ -801,18 +850,18 @@ export function Overlay(p: Props) {
       className={
         "overlay " +
         (p.tool === "select" && !p.inspect ? "select-mode" : "draw-mode") +
-        (outerHover ? " outer-connect-ready" : "") +
+        (activeOuterHover ? " outer-connect-ready" : "") +
         (p.diagnosticsMode ? " is-diagnostics-mode" : "")
       }
       aria-label="注釈レイヤー"
       onPointerDown={down}
       onPointerMove={move}
       onPointerLeave={() => {
-        if (!gesture.current) setOuterHover(null);
+        if (!gestureRef.current) setOuterHover(null);
       }}
       onPointerUp={up}
       onLostPointerCapture={(e) => {
-        if (gesture.current && gesture.current.id === e.pointerId) {
+        if (gestureRef.current && gestureRef.current.id === e.pointerId) {
           abortGesture();
         }
       }}
@@ -823,7 +872,7 @@ export function Overlay(p: Props) {
         commitSameSizeBox(activePending, editingVisible);
       }}
       onPointerCancel={(e) => {
-        if (!gesture.current || gesture.current.id !== e.pointerId) return;
+        if (!gestureRef.current || gestureRef.current.id !== e.pointerId) return;
         abortGesture();
       }}
     >

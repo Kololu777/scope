@@ -3495,7 +3495,7 @@ dialog .feedback-view {
 }
 .agent-cmd-box {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--edge);
@@ -3505,8 +3505,9 @@ dialog .feedback-view {
 .agent-cmd-box code {
   flex: 1;
   font-size: 12px;
+  line-height: 1.45;
   overflow-x: auto;
-  white-space: nowrap;
+  white-space: pre;
 }
 .export-options {
   display: grid;
@@ -5002,17 +5003,34 @@ html.scope-tab-capturing .outer-ink {
   color: #1d55ad;
 }
 .export-dest-empty {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
   color: var(--muted);
   min-width: 0;
+  flex: 1;
+}
+.export-dest-empty svg {
+  flex: none;
+  margin-top: 2px;
+}
+.export-dest-empty-copy {
+  display: grid;
+  gap: 2px;
+  line-height: 1.4;
+}
+.export-dest-empty-copy strong {
+  color: #252531;
+  font-size: 12.5px;
 }
 .dest-empty-page {
   color: #252531;
   font-family: ui-monospace, monospace;
-  font-size: 11.5px;
+  font-size: 11px;
+  background: #f1eff8;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 .export-dest-controls {
   display: inline-flex;
@@ -5305,8 +5323,171 @@ html.scope-tab-capturing .outer-ink {
 }
 .agent-setup-body {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   margin-top: 10px;
+}
+.agent-setup-step {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: #fff;
+}
+.agent-setup-step-head {
+  display: grid;
+  gap: 2px;
+}
+.agent-setup-step-head strong {
+  font-size: 12.5px;
+  color: #252531;
+}
+.agent-setup-step-head .agent-sub,
+.agent-context-main .agent-sub {
+  white-space: normal;
+  line-height: 1.45;
+  overflow: visible;
+  text-overflow: clip;
+}
+.agent-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.agent-guide-item {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: #fbfafd;
+}
+.agent-guide-step {
+  font-size: 12px;
+  font-weight: 700;
+  color: #252531;
+}
+.agent-guide-badge {
+  justify-self: start;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #eeedf4;
+  color: #555365;
+}
+.agent-guide-badge.is-accent {
+  background: #efeafc;
+  color: var(--violet);
+}
+.agent-guide-item p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.agent-guide-details {
+  font-size: 12px;
+}
+.agent-guide-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+}
+.agent-guide-details .agent-guide-grid {
+  margin-top: 8px;
+}
+.dest-field-hint {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.export-handoff-stack {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.export-handoff-stack .export-dest-box {
+  margin-top: 0;
+}
+.export-handoff-card {
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: #fff;
+  padding: 11px 13px;
+  display: grid;
+  gap: 9px;
+}
+.export-handoff-card.is-primary {
+  border-color: #dcd3f8;
+  background: #faf8ff;
+}
+.export-handoff-card .export-actions {
+  margin-top: 0;
+}
+.export-handoff-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.export-handoff-head strong,
+.export-handoff-copy strong {
+  display: block;
+  font-size: 12.5px;
+  color: #252531;
+}
+.export-handoff-desc {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.export-handoff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.export-handoff-copy {
+  flex: 1;
+  min-width: 220px;
+}
+.export-handoff-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.export-handoff-row-actions .btn {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+.export-handoff-note {
+  margin-top: 6px;
+}
+.export-manual-panel {
+  display: grid;
+  gap: 6px;
+}
+.export-manual-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+@media (max-width: 680px) {
+  .agent-guide-grid {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 560px) {
   .dest-form-grid {

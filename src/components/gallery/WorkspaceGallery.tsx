@@ -17,7 +17,8 @@ import {
 import { GenreIconEditor, GenreTile } from "./GenreIconEditor";
 import { GenreForm } from "./GenreForm";
 import { GalleryTrashView } from "./GalleryTrashView";
-import { GlobalFeedbackKanban, persistMovedBoardNote } from "./GlobalFeedbackKanban";
+import { GlobalFeedbackKanban } from "./GlobalFeedbackKanban";
+import { persistMovedBoardNote } from "./kanbanPersist";
 import { NewWorkspace } from "./NewWorkspaceForm";
 import { WorkspaceKanbanView } from "./WorkspaceKanbanView";
 import {
@@ -559,11 +560,20 @@ export function WorkspaceGallery({
                     }
                     key={w.id}
                   >
-                    <header
-                      className="entry-byline"
-                      onClick={selecting ? () => toggleSelect(w.id) : undefined}
-                    >
-                      {selecting ? (
+                    {selecting ? (
+                      <div
+                        className="entry-byline"
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isSelected}
+                        onClick={() => toggleSelect(w.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSelect(w.id);
+                          }
+                        }}
+                      >
                         <span className="genre-link">
                           {icons.get(category)?.icon ? (
                             <span className="entry-genre-icon">
@@ -574,7 +584,20 @@ export function WorkspaceGallery({
                           )}
                           {category}
                         </span>
-                      ) : (
+                        {time > 0 && (
+                          <time dateTime={new Date(time).toISOString()}>
+                            {timeFormat.format(time)}
+                          </time>
+                        )}
+                        <span
+                          className={"gd-check" + (isSelected ? " checked" : "")}
+                          aria-hidden="true"
+                        >
+                          {isSelected && <Check size={13} />}
+                        </span>
+                      </div>
+                    ) : (
+                      <header className="entry-byline">
                         <a className="genre-link" href={galleryUrl(category, layout)}>
                           {icons.get(category)?.icon ? (
                             <span className="entry-genre-icon">
@@ -585,20 +608,11 @@ export function WorkspaceGallery({
                           )}
                           {category}
                         </a>
-                      )}
-                      {time > 0 && (
-                        <time dateTime={new Date(time).toISOString()}>
-                          {timeFormat.format(time)}
-                        </time>
-                      )}
-                      {selecting ? (
-                        <span
-                          className={"gd-check" + (isSelected ? " checked" : "")}
-                          aria-hidden="true"
-                        >
-                          {isSelected && <Check size={13} />}
-                        </span>
-                      ) : (
+                        {time > 0 && (
+                          <time dateTime={new Date(time).toISOString()}>
+                            {timeFormat.format(time)}
+                          </time>
+                        )}
                         <button
                           className="icon tiny"
                           aria-label={w.name + " のジャンルを変更"}
@@ -607,8 +621,8 @@ export function WorkspaceGallery({
                         >
                           <Pencil size={14} />
                         </button>
-                      )}
-                    </header>
+                      </header>
+                    )}
                     {selecting ? (
                       <button
                         type="button"

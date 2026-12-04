@@ -1,9 +1,11 @@
-import { useViewState, SyncViewButton } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
+import { SyncViewButton } from "../common/WorkspaceView";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, Check, Trash2, X } from "lucide-react";
-import { AnnotationButtons, NewlineHint, submitAnnotation } from "./AnnotationKeys";
-import { icons } from "./DrawingTools";
+import { AnnotationButtons, NewlineHint } from "./AnnotationKeys";
+import { icons } from "./toolIcons";
+import { submitAnnotation } from "../../lib/annotationKeys";
 import { Rect } from "../../lib/geometry";
 import { colors, displayPartLabel, isConnectorShape, names, shapeKinds } from "../../lib/model";
 import type { Mark, ShapeKind, Size } from "../../lib/model";
@@ -325,8 +327,9 @@ export function AnchoredMarkEditor({
               const name = displayPartLabel(mark, i + 1);
               const part = i + 1;
               const linked = mark.extra?.some((s) => isConnectorShape(s) && s.toPart === part);
+              const shapeKey = `${shape.kind}:${shape.start.x}:${shape.start.y}:${shape.end.x}:${shape.end.y}`;
               return (
-                <span className="shape-chip-wrap" key={i}>
+                <span className="shape-chip-wrap" key={shapeKey}>
                   {linked && (
                     <ArrowRight size={11} className="shape-chip-arrow" aria-hidden="true" />
                   )}

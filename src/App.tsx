@@ -20,7 +20,8 @@ import {
   type Point,
   type Variant,
 } from "./lib/model";
-import { BoardStoreProvider, useBoardStore } from "./store/boardStore";
+import { useBoardStore } from "./store/boardStore";
+import { BoardStoreProvider } from "./store/BoardStoreProvider";
 
 type AppProps = {
   renderGuide?: (variant: Variant) => ReactNode;
@@ -109,7 +110,7 @@ function BoardApp() {
   const updateGeometry = useBoardStore((s) => s.updateGeometry);
 
   const [canvasNavHost, setCanvasNavHost] = useState<HTMLDivElement | null>(null);
-  const lastRightClick = useRef<{ at: number; x: number; y: number } | null>(null);
+  const lastRightClickRef = useRef<{ at: number; x: number; y: number } | null>(null);
 
   const focus = normalizedView === "single";
   const anchoredMark = modal?.type === "mark" ? modal.mark : null;
@@ -128,15 +129,15 @@ function BoardApp() {
       return;
     e.preventDefault();
     if (modal) return;
-    const last = lastRightClick.current;
+    const last = lastRightClickRef.current;
     if (
       last &&
       e.timeStamp - last.at < 500 &&
       Math.hypot(e.clientX - last.x, e.clientY - last.y) < 30
     ) {
-      lastRightClick.current = null;
+      lastRightClickRef.current = null;
       toggleAnnotate();
-    } else lastRightClick.current = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+    } else lastRightClickRef.current = { at: e.timeStamp, x: e.clientX, y: e.clientY };
   }
 
   return (

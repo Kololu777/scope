@@ -1,4 +1,4 @@
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -170,30 +170,27 @@ export function Preview({ surface, index, parked }: Props) {
     }
   };
 
-  const holder = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLIFrameElement | null>(null);
-  const frameNameRef = useRef("scope-frame-" + crypto.randomUUID());
+  const holderRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [frameName] = useState(() => "scope-frame-" + crypto.randomUUID());
   const [width, setWidth] = useState(0);
-  const [epoch, reloaded] = useState(0);
+  const [reloadState, setReloadState] = useState({ url: variant.url, count: 0 });
+  const epoch = reloadState.url === variant.url ? reloadState.count : 0;
   const [menu, setMenu] = useViewState("preview.menu." + surface.surfaceKey, false);
-
-  useEffect(() => {
-    reloaded(0);
-  }, [variant.url]);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const loadedUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const el = holder.current!;
+    const el = holderRef.current!;
     const resize = new ResizeObserver(() => setWidth(el.clientWidth));
     resize.observe(el);
     return () => resize.disconnect();
   }, []);
 
   usePreviewBridge({
-    frameRef: frame,
+    frameRef,
     loadedUrlRef,
     url: variant.url,
     snapshot,
@@ -358,7 +355,7 @@ export function Preview({ surface, index, parked }: Props) {
         </div>
       </div>
       <div
-        ref={holder}
+        ref={holderRef}
         className="preview-window"
         style={{
           aspectRatio: snapshot
@@ -375,8 +372,8 @@ export function Preview({ surface, index, parked }: Props) {
           />
         ) : (
           <iframe
-            ref={frame}
-            name={frameNameRef.current}
+            ref={frameRef}
+            name={frameName}
             src={variant.url}
             title={badge + " · " + displayName + " プレビュー"}
             tabIndex={annotate ? -1 : 0}
@@ -399,7 +396,10 @@ export function Preview({ surface, index, parked }: Props) {
                 // mark as unconfirmed so old-page pins hide and new marks are not attributed to the old URL.
                 viewChange(surface, { href: "about:unconfirmed", scroll: { x: 0, y: 0 } });
               }
-              reloaded((n) => n + 1);
+              setReloadState((prev) => ({
+                url: variant.url,
+                count: prev.url === variant.url ? prev.count + 1 : 1,
+              }));
             }}
           />
         )}
@@ -442,7 +442,7 @@ export function Preview({ surface, index, parked }: Props) {
           diagnostics
             ?.filter((d) => d.rect && d.rect.width > 0 && d.rect.height > 0)
             .slice(0, 12)
-            .map((d, idx) => {
+            .map((d) => {
               const surfSize = snapshot ? { width: snapshot.width, height: snapshot.height } : size;
               const key = diagnosticKey(d);
               const checked = selectedDiagnosticKeys.has(key);
@@ -453,7 +453,7 @@ export function Preview({ surface, index, parked }: Props) {
               const pinY = ((d.rect!.y + dy) / surfSize.height) * 100;
               return (
                 <button
-                  key={`${key}-${idx}`}
+                  key={`${key}:${d.rect!.x},${d.rect!.y}`}
                   type="button"
                   className={
                     "diag-pin " +

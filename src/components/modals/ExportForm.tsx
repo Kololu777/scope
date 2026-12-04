@@ -1,4 +1,4 @@
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Camera,
@@ -381,20 +381,32 @@ export function ExportForm({
             includeCanvas,
             activeDiagnostics,
           );
-  const includedMarks =
-    activeScope === "responsive" && activeVariant
-      ? board.marks.filter(
-          (m) =>
-            m.variant === activeVariant.id &&
-            devices.some((d) => matchesDevice(m, d, config.viewport)),
-        )
-      : board.marks.filter((m) =>
-          m.surface === "canvas"
-            ? includeCanvas
-            : m.variant === null
-              ? includeOuter
-              : variants.some((v) => v.id === m.variant),
-        );
+  const includedMarks = useMemo(
+    () =>
+      activeScope === "responsive" && activeVariant
+        ? board.marks.filter(
+            (m) =>
+              m.variant === activeVariant.id &&
+              devices.some((d) => matchesDevice(m, d, config.viewport)),
+          )
+        : board.marks.filter((m) =>
+            m.surface === "canvas"
+              ? includeCanvas
+              : m.variant === null
+                ? includeOuter
+                : variants.some((v) => v.id === m.variant),
+          ),
+    [
+      activeScope,
+      activeVariant,
+      board.marks,
+      config.viewport,
+      devices,
+      includeCanvas,
+      includeOuter,
+      variants,
+    ],
+  );
   const includedIds = includedMarks.map((m) => m.id);
   const includedFingerprints = useMemo(
     () => Object.fromEntries(includedMarks.map((m) => [m.id, markContentFingerprint(m)])),
@@ -706,22 +718,22 @@ export function ExportForm({
           boundAgent?.name ||
           (selectedBinding ? AGENT_KIND_META[selectedBinding.agentKind].shortName : "Agent");
         const detail = result.queued
-          ? `${label} のキューに追加しました（ID: ${result.id}）。`
+          ? `${label} の待機キューに追加しました（ID: ${result.id}）。`
           : result.route === "headless-fallback"
-            ? `${label} をヘッドレス起動しました（ID: ${result.id}）。進捗と完了は自動で反映されます。`
-            : `${label} の TUI に送信しました（ID: ${result.id}）。自動で動き出します。`;
+            ? `${label} を自動起動しました（ID: ${result.id}）。進捗と完了はカンバンへ自動反映されます。`
+            : `${label} に送信しました（ID: ${result.id}）。自動で動き出します。`;
         dispatch({ type: "SET_MSG", msg: detail });
       } else {
         try {
           await navigator.clipboard.writeText(result.instruction);
           dispatch({
             type: "SET_MSG",
-            msg: `MCP 用に保存しました（ID: ${result.id}）。呼び出し指示をコピーしました。`,
+            msg: `MCP 用の指示をコピーしました（ID: ${result.id}）。そのまま Agent チャットに貼り付けて送信してください。`,
           });
         } catch {
           dispatch({
             type: "SET_MSG",
-            msg: `MCP 用に保存しました（ID: ${result.id}）。Agent で get_export("${result.id}") を呼んでください。`,
+            msg: `MCP 用に保存しました（ID: ${result.id}）。チャットで get_export("${result.id}") を実行するよう伝えてください。`,
           });
         }
       }
@@ -755,9 +767,9 @@ export function ExportForm({
     : isQueuedBehindActive
       ? `${agentName} のキューに追加 (待機 ${activeJobsForBinding.length})`
       : isTargetOnline
-        ? `${agentName} の TUI に送る`
+        ? `${agentName} に送る`
         : isQueueOnly
-          ? `${agentName} のキューに積む`
+          ? `${agentName} の待機キューに追加`
           : `${agentName} で自動実行`;
   return (
     <Dialog title={isDiagOnly ? "診断プロンプト出力" : "プロンプト出力"} wide onClose={onClose}>
@@ -903,104 +915,180 @@ export function ExportForm({
           </span>
           <textarea readOnly rows={4} value={prompt} />
         </label>
-        <ExportAgentBar
-          boardKey={boardKey}
-          project={config.project}
-          targetPageUrl={primaryPageUrl}
-          targetPageName={primaryPageName}
-          agents={agents}
-          bindings={bindings}
-          selectedBinding={selectedBinding}
-          matchKind={selectedMatchKind}
-          boundAgent={boundAgent}
-          queuedCount={activeJobsForBinding.length}
-          latestJob={latestJob}
-          onSelectBinding={setManualBindingId}
-          onBindAgent={onBindAgent}
-          onRegisterBinding={onRegisterBinding}
-          onOpenAgent={onOpenAgent}
-        />
-        <div className="export-actions">
-          {hasSendTarget ? (
-            <button
-              className="btn primary"
-              disabled={!canSend}
-              onClick={() => void sendViaMcp(true)}
-            >
-              {isQueuedBehindActive || isQueueOnly ? (
-                <Clock size={16} />
-              ) : isTargetOnline ? (
-                <Send size={16} />
-              ) : (
-                <Zap size={16} />
-              )}
-              {sendButtonLabel}
-            </button>
-          ) : (
-            <ExportCopyActions
-              url={url}
-              blob={blob}
-              loading={preview.status === "loading"}
-              primary={true}
-              onCopy={(image) => void copy(image)}
+        {hasSendTarget ? (
+          <>
+            <ExportAgentBar
+              boardKey={boardKey}
+              project={config.project}
+              targetPageUrl={primaryPageUrl}
+              targetPageName={primaryPageName}
+              agents={agents}
+              bindings={bindings}
+              selectedBinding={selectedBinding}
+              matchKind={selectedMatchKind}
+              boundAgent={boundAgent}
+              queuedCount={activeJobsForBinding.length}
+              latestJob={latestJob}
+              onSelectBinding={setManualBindingId}
+              onBindAgent={onBindAgent}
+              onRegisterBinding={onRegisterBinding}
+              onOpenAgent={onOpenAgent}
             />
-          )}
-        </div>
-        <p className="help">
-          {hasSendTarget
-            ? isTargetOnline
-              ? "TUI が起動中のため即座にプッシュし、対応中・完了もカンバンに反映されます。"
-              : isQueueOnly
-                ? "TUI 未起動のためキューに保持し、TUI が接続されると自動で送信します。"
-                : "TUI 未起動のため対象リポジトリでヘッドレス自動起動し、完了までカンバンに反映します。"
-            : "「このページを登録」で担当 Agent を紐付けるとここから直接送信できます。手動で渡す場合はそのままコピーしてください。"}
-        </p>
-        <details
-          className="export-manual"
-          open={manualOpen}
-          onToggle={(e) => dispatch({ type: "SET_MANUAL_OPEN", open: e.currentTarget.open })}
-        >
-          <summary>
-            {hasSendTarget
-              ? "手動で渡す（コピー・PNG 保存・MCP ID）"
-              : "その他の出力方法（MCP ID・手動出力済み）"}
-          </summary>
-          <div className="export-manual-actions">
-            {hasSendTarget && (
-              <ExportCopyActions
-                url={url}
-                blob={blob}
-                loading={preview.status === "loading"}
-                primary={false}
-                onCopy={(image) => void copy(image)}
-              />
-            )}
-            <button
-              className="btn"
-              type="button"
-              disabled={!canSend}
-              onClick={() => void sendViaMcp(false)}
-            >
-              <ClipboardCopy size={15} />
-              MCP 用に保存して ID をコピー
-            </button>
-            {pending && (
+            <div className="export-actions">
               <button
-                className="link manual-handoff"
-                type="button"
-                onClick={() => {
-                  onSent(includedIds, undefined, includedFingerprints);
-                  dispatch({
-                    type: "SET_MSG",
-                    msg: "含まれる未出力の注釈を出力済みにしました。",
-                  });
-                }}
+                className="btn primary"
+                disabled={!canSend}
+                onClick={() => void sendViaMcp(true)}
               >
-                手動でコピーした内容を出力済みにする
+                {isQueuedBehindActive || isQueueOnly ? (
+                  <Clock size={16} />
+                ) : isTargetOnline ? (
+                  <Send size={16} />
+                ) : (
+                  <Zap size={16} />
+                )}
+                {sendButtonLabel}
               </button>
-            )}
+            </div>
+            <p className="help export-handoff-note">
+              {isTargetOnline
+                ? `接続中の ${agentName} にそのまま送信します。作業が始まるとカンバンも自動で「対応中 → 完了」に更新されます。`
+                : isQueueOnly
+                  ? `${agentName} の画面が閉じているため待機キューに入ります。起動すると自動で届きます。`
+                  : `${agentName} の画面が閉じていても対象フォルダで自動起動して対応します。完了するとカンバンに反映されます。`}
+            </p>
+            <details
+              className="export-manual"
+              open={manualOpen}
+              onToggle={(e) => dispatch({ type: "SET_MANUAL_OPEN", open: e.currentTarget.open })}
+            >
+              <summary>直接送信せずに手動で渡す（コピー・MCP 指示・PNG）</summary>
+              <div className="export-manual-panel">
+                <div className="export-manual-actions">
+                  <ExportCopyActions
+                    url={url}
+                    blob={blob}
+                    loading={preview.status === "loading"}
+                    primary={false}
+                    onCopy={(image) => void copy(image)}
+                  />
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!canSend}
+                    onClick={() => void sendViaMcp(false)}
+                  >
+                    <ClipboardCopy size={15} />
+                    MCP 指示をコピー
+                  </button>
+                  {pending && (
+                    <button
+                      className="link manual-handoff"
+                      type="button"
+                      onClick={() => {
+                        onSent(includedIds, undefined, includedFingerprints);
+                        dispatch({
+                          type: "SET_MSG",
+                          msg: "含まれる未出力の注釈を出力済みにしました。",
+                        });
+                      }}
+                    >
+                      手動でコピーした内容を出力済みにする
+                    </button>
+                  )}
+                </div>
+                <p className="export-manual-hint">
+                  「MCP 指示をコピー」は画像と注釈を保存して呼び出し文だけをコピーします。MCP
+                  設定済みのチャットに貼るとカンバンも自動更新されます。
+                </p>
+              </div>
+            </details>
+          </>
+        ) : (
+          <div className="export-handoff-stack">
+            <div className="export-handoff-card is-primary">
+              <div className="export-handoff-head">
+                <div>
+                  <strong>チャットにそのまま貼る</strong>
+                  <p className="export-handoff-desc">
+                    設定不要です。コピーして開いているチャット（Claude / Codex / Agy
+                    など）に貼り付けてください。
+                  </p>
+                </div>
+                {pending && (
+                  <button
+                    className="link manual-handoff"
+                    type="button"
+                    onClick={() => {
+                      onSent(includedIds, undefined, includedFingerprints);
+                      dispatch({
+                        type: "SET_MSG",
+                        msg: "含まれる未出力の注釈を出力済みにしました。",
+                      });
+                    }}
+                  >
+                    手動コピー済みを「出力済み」にする
+                  </button>
+                )}
+              </div>
+              <div className="export-actions">
+                <ExportCopyActions
+                  url={url}
+                  blob={blob}
+                  loading={preview.status === "loading"}
+                  primary={true}
+                  onCopy={(image) => void copy(image)}
+                />
+              </div>
+            </div>
+
+            <div className="export-handoff-card">
+              <div className="export-handoff-row">
+                <div className="export-handoff-copy">
+                  <strong>MCP で渡す（進捗も自動反映）</strong>
+                  <p className="export-handoff-desc">
+                    画像と注釈をローカルに保存し、呼び出し用の一文だけをコピーします。MCP 設定済みの
+                    Agent に貼ると拡大確認やカンバン自動更新が使えます。
+                  </p>
+                </div>
+                <div className="export-handoff-row-actions">
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!canSend}
+                    onClick={() => void sendViaMcp(false)}
+                  >
+                    <ClipboardCopy size={15} />
+                    MCP 指示をコピー
+                  </button>
+                  {onOpenAgent && (
+                    <button className="link" type="button" onClick={onOpenAgent}>
+                      設定を見る
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <ExportAgentBar
+              boardKey={boardKey}
+              project={config.project}
+              targetPageUrl={primaryPageUrl}
+              targetPageName={primaryPageName}
+              agents={agents}
+              bindings={bindings}
+              selectedBinding={selectedBinding}
+              matchKind={selectedMatchKind}
+              boundAgent={boundAgent}
+              queuedCount={activeJobsForBinding.length}
+              latestJob={latestJob}
+              onSelectBinding={setManualBindingId}
+              onBindAgent={onBindAgent}
+              onRegisterBinding={onRegisterBinding}
+              onOpenAgent={onOpenAgent}
+            />
           </div>
-        </details>
+        )}
         {msg && (
           <p className="feedback-msg" role="status">
             {msg}

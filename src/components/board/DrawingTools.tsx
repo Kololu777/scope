@@ -1,33 +1,13 @@
-import { useViewState } from "../common/WorkspaceView";
+import { useViewState } from "../common/viewSession";
 import { useEffect, useRef } from "react";
-import {
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  Circle,
-  MessageSquare,
-  MousePointer2,
-  Redo2,
-  ScanLine,
-  Square,
-  Type,
-  Trash2,
-  Undo2,
-} from "lucide-react";
+import { Check, ChevronDown, Redo2, ScanLine, Trash2, Undo2 } from "lucide-react";
 import { colors, names } from "../../lib/model";
 import type { Tool } from "../../lib/model";
 import { useBoardStore } from "../../store/boardStore";
 import { inspectCapabilityLabel } from "../../store/derived";
+import { icons } from "./toolIcons";
 
 const dockTools: readonly Tool[] = ["select", "rectangle", "comment", "arrow", "ellipse"];
-export const icons = {
-  select: MousePointer2,
-  rectangle: Square,
-  comment: MessageSquare,
-  arrow: ArrowUpRight,
-  ellipse: Circle,
-  text: Type,
-};
 
 export function DrawingTools() {
   const modal = useBoardStore((s) => s.modal);

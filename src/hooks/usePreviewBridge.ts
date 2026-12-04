@@ -37,7 +37,7 @@ export function usePreviewBridge({
   onInspectCapability?: (cap: InspectCapability) => void;
 }) {
   const probeEpochRef = useRef(0);
-  const latest = useRef({
+  const latestRef = useRef({
     toggleKey,
     onFrame,
     onView,
@@ -46,7 +46,7 @@ export function usePreviewBridge({
     onReady,
     onInspectCapability,
   });
-  latest.current = {
+  latestRef.current = {
     toggleKey,
     onFrame,
     onView,
@@ -59,12 +59,12 @@ export function usePreviewBridge({
   useEffect(() => {
     const myEpoch = ++probeEpochRef.current;
     const reportCap = (cap: InspectCapability) => {
-      if (probeEpochRef.current === myEpoch) latest.current.onInspectCapability?.(cap);
+      if (probeEpochRef.current === myEpoch) latestRef.current.onInspectCapability?.(cap);
     };
     if (snapshot) {
       loadedUrlRef.current = null;
-      latest.current.onFrame(null);
-      latest.current.onView({
+      latestRef.current.onFrame(null);
+      latestRef.current.onView({
         href: snapshot.url || new URL(url, location.href).href,
         scroll: snapshot.scroll ?? { x: 0, y: 0 },
       });
@@ -77,7 +77,7 @@ export function usePreviewBridge({
     }
     const el = frameRef.current;
     if (!el) return;
-    latest.current.onFrame(el);
+    latestRef.current.onFrame(el);
     const scope = new AbortController(),
       options = { signal: scope.signal };
     const loadedCurrent = loadedUrlRef.current === url && epoch > 0;
@@ -92,20 +92,20 @@ export function usePreviewBridge({
     const update = () =>
       void readView(el)
         .then((v) => {
-          if (!scope.signal.aborted) latest.current.onView(v);
+          if (!scope.signal.aborted) latestRef.current.onView(v);
         })
         .catch(() => {});
     const origin = new URL(el.src, location.href).origin;
-    const activate = () => latest.current.onActivate();
+    const activate = () => latestRef.current.onActivate();
     const toggle = () => {
       if (!document.querySelector("dialog[open]")) {
         window.focus();
         el.blur();
-        latest.current.onToggle();
+        latestRef.current.onToggle();
       }
     };
     const shortcut = (event: KeyboardEvent) => {
-      if (toggleKeyPressed(event, latest.current.toggleKey)) {
+      if (toggleKeyPressed(event, latestRef.current.toggleKey)) {
         event.preventDefault();
         toggle();
       }
@@ -118,7 +118,7 @@ export function usePreviewBridge({
         Number.isFinite(e.data.view?.scroll?.x) &&
         Number.isFinite(e.data.view?.scroll?.y)
       ) {
-        latest.current.onView(e.data.view);
+        latestRef.current.onView(e.data.view);
         reportCap({ state: "ready", source: "bridge" });
       }
       if (e.data?.channel === "scope:toggle") toggle();
@@ -144,7 +144,7 @@ export function usePreviewBridge({
         void readView(el)
           .then((v) => {
             if (scope.signal.aborted) return;
-            latest.current.onView(v);
+            latestRef.current.onView(v);
             reportCap({ state: "ready", source: "electron" });
           })
           .catch(() => {
@@ -153,13 +153,13 @@ export function usePreviewBridge({
           });
       } else {
         el.contentWindow?.postMessage(
-          { channel: "scope:bind-toggle", key: latest.current.toggleKey },
+          { channel: "scope:bind-toggle", key: latestRef.current.toggleKey },
           origin,
         );
         void readView(el)
           .then((v) => {
             if (scope.signal.aborted) return;
-            latest.current.onView(v);
+            latestRef.current.onView(v);
             reportCap({ state: "ready", source: "bridge" });
           })
           .catch(() => {
@@ -172,14 +172,14 @@ export function usePreviewBridge({
     window.addEventListener("message", msg, options);
     return () => {
       scope.abort();
-      latest.current.onFrame(null);
+      latestRef.current.onFrame(null);
     };
   }, [epoch, url, snapshot, frameRef, loadedUrlRef]);
 
   useEffect(() => {
     if (!epoch) return;
     const timer = requestAnimationFrame(() => {
-      if (frameRef.current) latest.current.onReady?.(frameRef.current);
+      if (frameRef.current) latestRef.current.onReady?.(frameRef.current);
     });
     return () => cancelAnimationFrame(timer);
   }, [epoch, frameRef]);
@@ -190,7 +190,7 @@ export function usePreviewBridge({
     if (el && epoch)
       void readView(el)
         .then((v) => {
-          if (current) latest.current.onView(v);
+          if (current) latestRef.current.onView(v);
         })
         .catch(() => {});
     return () => {
@@ -208,10 +208,7 @@ export function usePopupMenuPosition(
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
 
   useLayoutEffect(() => {
-    if (!open) {
-      setMenuPos(null);
-      return;
-    }
+    if (!open) return;
     const updatePos = () => {
       const trigger = triggerRef.current?.getBoundingClientRect();
       if (!trigger) return;
@@ -256,5 +253,5 @@ export function usePopupMenuPosition(
     };
   }, [open, triggerRef, popupRef, onClose]);
 
-  return menuPos;
+  return open ? menuPos : null;
 }
